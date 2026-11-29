@@ -431,7 +431,28 @@ const mint = (over = {}) =>
     assert.strictEqual(s.state, 'expired', 'the newest order still proves the real date');
   });
 
-  await test('EDITING the saved calendar (every copy) back in time does nothing while the database holds newer orders', async () => {
+  // EVIDENCE CAP TRADE-OFF: an order/backup only counts as proof of time when it is at most 10 days
+  // (EVIDENCE_WINDOW) ahead of T, so a poisoned clock (PC date typed into 2030) cannot drag T there.
+  // Protection by orders against an edited calendar therefore covers edits of up to 10 days; see the next test.
+  await test('EDITING the saved calendar (every copy) back by up to 10 days, or to unusable values, does nothing while the database holds newer orders', async () => {
+    const clk = makeClock(T0);
+    const orderMs = { v: null };
+    const a = setup({ clk, orderMs });
+    await a.mgr.init();
+    await a.mgr.activate(mint({ plan: 'M30', now: new Date(T0) }).key);
+    clk.tick(31 * DAY); // day 31: the 30-day license has just ended. An edit back to day 22 (9 days, more than the 7 days MAX_GAP wins back by itself) would look "active" without the order
+    orderMs.v = clk.sys;
+    assert.strictEqual((await a.mgr.getStatus()).state, 'expired');
+    await a.mgr.flush();
+
+    for (const edit of [{ T: clk.sys - 9 * DAY, S: clk.sys - 9 * DAY }, { T: 0, S: 0 }, { T: -1, S: -1 }]) {
+      a.clockStores.forEach((st) => st.poke({ ...edit, lastRepair: 0 }));
+      const s = await setup({ clk, orderMs, files: a.licenseFiles, stores: a.clockStores }).mgr.init();
+      assert.strictEqual(s.state, 'expired', `edit ${JSON.stringify(edit)} must not revive the license`);
+    }
+  });
+
+  await test('ACCEPTED LIMITATION (evidence cap trade-off): editing the saved calendar back by MORE than 10 days is no longer repaired by orders', async () => {
     const clk = makeClock(T0);
     const orderMs = { v: null };
     const a = setup({ clk, orderMs });
@@ -442,11 +463,15 @@ const mint = (over = {}) =>
     assert.strictEqual((await a.mgr.getStatus()).state, 'expired');
     await a.mgr.flush();
 
-    for (const edit of [{ T: T0 + DAY, S: T0 + DAY }, { T: 0, S: 0 }, { T: -1, S: -1 }]) {
-      a.clockStores.forEach((st) => st.poke({ ...edit, lastRepair: 0 }));
-      const s = await setup({ clk, orderMs, files: a.licenseFiles, stores: a.clockStores }).mgr.init();
-      assert.strictEqual(s.state, 'expired', `edit ${JSON.stringify(edit)} must not revive the license`);
-    }
+    // Original scenario (every copy edited back to day 1). The order is 39 days ahead of T, so it is
+    // ignored on purpose (it is indistinguishable from an order stamped by a wrong PC clock).
+    // Known, accepted by the product owner; online signed time is to restore stronger protection later.
+    // If this assertion starts failing because the license is now 'expired', protection got STRONGER:
+    // update this test deliberately.
+    const edit = { T: T0 + DAY, S: T0 + DAY };
+    a.clockStores.forEach((st) => st.poke({ ...edit, lastRepair: 0 }));
+    const s = await setup({ clk, orderMs, files: a.licenseFiles, stores: a.clockStores }).mgr.init();
+    assert.strictEqual(s.state, 'active', 'evidence cap trade-off: an edit of more than 10 days is a known, accepted limitation');
   });
 
   await test('corrupt saved calendar values (text, negative, NaN, astronomical) are ignored: the POS still starts and is not locked', async () => {

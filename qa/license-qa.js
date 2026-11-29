@@ -91,6 +91,7 @@ function world(o = {}) {
     keys: o.keys || PUB,
     minEpoch: o.minEpoch || 1,
     devBypass: !!o.devBypass,
+    fetchHttpDate: o.fetchHttpDate ?? (async () => null), // online date source: never the real network in QA
     m: null,
   };
   w.run = (ms) => {
@@ -124,6 +125,7 @@ function world(o = {}) {
       getLatestOrderMs: async () => w.orders,
       getBackupMs: async () => w.backup,
       devBypass: w.devBypass,
+      fetchHttpDate: (u, t) => w.fetchHttpDate(u, t),
       log: () => {},
     });
     await w.m.init();
@@ -520,7 +522,22 @@ async function groupClock() {
     w.stores.forEach((s) => (s.v = JSON.stringify({ T: BASE, S: BASE, lastRepair: 0 })));
     await w.boot();
     const s = await w.m.getStatus();
-    check('C10', 'calendar copies edited back to day 0 (honest PC clock, orders exist): revival blocked', s.daysLeft <= 166, 'high', `${s.daysLeft} days left`);
+    // EVIDENCE CAP TRADE-OFF: the order is ~200 days ahead of the edited T, so it is no longer believed. Accepted by the product owner.
+    limit('C10', `calendar copies edited back 200 days (honest PC clock, orders exist): ${s.daysLeft} days left (honest 165) - orders only repair edits of up to 10 days`, 'accepted evidence cap trade-off; online signed time is to restore stronger protection later');
+  }
+
+  // C10a same edit, but only 9 days back (inside the 10-day evidence window, beyond the 7 days MAX_GAP wins back alone): still repaired by the newest order
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(200 * DAY, 12 * HOUR);
+    w.orders = w.sys - HOUR;
+    await w.shutdown();
+    w.stores.forEach((s) => (s.v = JSON.stringify({ T: w.sys - 9 * DAY, S: w.sys - 9 * DAY, lastRepair: 0 })));
+    await w.boot();
+    const s = await w.m.getStatus();
+    check('C10a', 'calendar copies edited back 9 days (honest PC clock, orders exist): revival blocked', s.daysLeft <= 166, 'high', `${s.daysLeft} days left`);
   }
 
   // C11 only the backup timestamp file is the evidence
@@ -534,7 +551,22 @@ async function groupClock() {
     w.stores.forEach((s) => (s.v = JSON.stringify({ T: BASE, S: BASE, lastRepair: 0 })));
     await w.boot();
     const s = await w.m.getStatus();
-    check('C11', 'backup time alone also works as the anti-rollback floor', s.daysLeft <= 166, 'medium', `${s.daysLeft}`);
+    // EVIDENCE CAP TRADE-OFF: same as C10, with the backup time as the only evidence. Accepted by the product owner.
+    limit('C11', `backup time alone, calendar copies edited back 200 days: ${s.daysLeft} days left (honest 165) - the backup only repairs edits of up to 10 days`, 'accepted evidence cap trade-off; online signed time is to restore stronger protection later');
+  }
+
+  // C11a same, but only 9 days back (inside the 10-day evidence window, beyond the 7 days MAX_GAP wins back alone): the backup time still works as the floor
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(200 * DAY, 12 * HOUR);
+    w.backup = w.sys - 2 * HOUR;
+    await w.shutdown();
+    w.stores.forEach((s) => (s.v = JSON.stringify({ T: w.sys - 9 * DAY, S: w.sys - 9 * DAY, lastRepair: 0 })));
+    await w.boot();
+    const s = await w.m.getStatus();
+    check('C11a', 'backup time alone also works as the anti-rollback floor for an edit of 9 days', s.daysLeft <= 166, 'medium', `${s.daysLeft}`);
   }
 
   // C12 garbage in the clock copies
@@ -619,8 +651,33 @@ async function groupClock() {
     await w.m.getStatus();
     const s = await w.m.getStatus();
     const honest = 365 - 300;
-    if (withOrders) check('C15b', `old repair code replayed with clock set back, orders exist: ${s.daysLeft} days left (honest ${honest})`, s.daysLeft <= honest + 8, 'high', `replay accepted=${r2.ok}`);
+    // EVIDENCE CAP TRADE-OFF: the replay rewinds the calendar by ~200 days, the orders are then too far ahead of T to be believed. Accepted by the product owner.
+    if (withOrders) limit('C15b', `old repair code replayed with clock set back ~200 days, orders exist: ${s.daysLeft} days left (honest ${honest}) - replay accepted=${r2.ok}`, 'accepted evidence cap trade-off: orders only repair a rewind of up to 10 days; online signed time is to restore stronger protection later');
     else limit('C15c', `old repair code replayed with clock set back, NO orders/backups: ${s.daysLeft} days left (honest ${honest}) - replay accepted=${r2.ok}`, 'rewinds the calendar; same class as C09');
+  }
+
+  // C15d same replay, but the code is only 9 days old (inside the 10-day evidence window): orders still repair it
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(100 * DAY, 12 * HOUR);
+    const rc = repairCode(w.sys);
+    await tryActivate(w.m, rc);
+    await w.step(9 * DAY, 12 * HOUR); // day 109
+    w.orders = w.sys - HOUR;
+    await w.shutdown();
+    w.wipeClockCopies();
+    const real = w.sys;
+    w.sys = real - 9 * DAY; // attacker: PC clock back to the day the code was issued, forget the "already used" memory
+    await w.boot();
+    const r2 = await tryActivate(w.m, rc);
+    w.sys = real; // clock restored
+    await w.m.getStatus();
+    w.run(5 * 60000);
+    const s = await w.m.getStatus();
+    const honest = 365 - 109;
+    check('C15d', `old repair code (9 days old) replayed with clock set back, orders exist: ${s.daysLeft} days left (honest ${honest})`, s.daysLeft <= honest + 1, 'high', `replay accepted=${r2.ok}`);
   }
 
   // C16 evidence: a future-dated order burns days permanently
@@ -669,6 +726,101 @@ async function groupClock() {
     await m2.init();
     await Promise.all([m2.activate(oldK), m2.activate(newK)]);
     check('C18', 'two activations racing: the newer key is the one left on disk', w.licenseText === newK, 'low', 'older key overwrote the newer one');
+  }
+
+  // C19 evidence (newest order / backup) is only believed when it is plausible for BOTH the PC clock and T.
+  // A PC clock typed years ahead must not drag T there through a backup / order stamped with that date.
+  const tOf = async (w) => Date.parse((await w.m.getStatus()).trustedNow);
+  const FOUR_YEARS = 4 * 365 * DAY;
+  const TOL_MS = 2 * 60 * 1000; // normal drift allowed between steps
+
+  // C19a normal: evidence a little ahead of T still raises T (as before)
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(2 * DAY, 6 * HOUR);
+    w.orders = w.sys + 3 * HOUR;
+    const t = await tOf(w);
+    check('C19a', 'evidence close to T still raises T', t >= w.orders, 'high', `T is ${days(w.orders - t)} days behind the order`);
+  }
+
+  // C19b PC clock +4 years while running, backup/orders stamped with that date, refresh() every minute
+  // for an hour: T takes the one-time MAX_GAP step at most and then only follows real running time.
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(2 * HOUR, 30 * 60 * 1000);
+    const t0 = await tOf(w);
+    w.sys += FOUR_YEARS; // clock typed into ~2030; the monotonic timer does not move
+    w.backup = w.sys;
+    w.orders = w.sys;
+    const tFirst = await tOf(w);
+    let worst = tFirst;
+    for (let i = 0; i < 60; i += 1) {
+      w.run(60 * 1000);
+      w.backup = w.sys; // backups and orders keep being stamped with the wrong date
+      w.orders = w.sys;
+      worst = Math.max(worst, await tOf(w));
+    }
+    const tLast = await tOf(w);
+    check('C19b', `PC clock +4y, backup+orders stamped with it, refresh x60: T stays within MAX_GAP of its start (+${days(worst - t0)} days)`, worst - t0 <= 7 * DAY + 2 * HOUR, 'critical', `T moved ${days(worst - t0)} days`);
+    check('C19b2', 'and T does not keep climbing: it only follows real running time after the first step', tLast - tFirst <= 61 * 60 * 1000 + TOL_MS, 'critical', `T climbed ${days(tLast - tFirst)} days during 1h of running`);
+  }
+
+  // C19c same as C19b, then the clock is fixed and the POS restarts from the same stores
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(2 * HOUR, 30 * 60 * 1000);
+    const realBefore = w.sys;
+    w.sys += FOUR_YEARS;
+    w.backup = w.sys;
+    w.orders = w.sys;
+    for (let i = 0; i < 60; i += 1) {
+      w.run(60 * 1000);
+      w.backup = w.sys;
+      w.orders = w.sys;
+      await w.m.getStatus();
+    }
+    await w.shutdown();
+    w.sys = realBefore + 61 * 60 * 1000; // clock fixed: the real date again (the 2030 backup/orders stay in the database)
+    await w.boot(); // restart
+    const s = await w.m.getStatus();
+    const t = Date.parse(s.trustedNow);
+    check('C19c', `after the clock is fixed and the POS restarted, T is near the real date (${days(t - w.sys)} days ahead), not 2030`, Math.abs(t - w.sys) <= 8 * DAY, 'critical', `T=${s.trustedNow}`);
+    check('C19c2', 'and the license is not expired because of it', s.state === 'active' && !s.locked && s.daysLeft >= 350, 'critical', `state=${s.state} daysLeft=${s.daysLeft}`);
+  }
+
+  // C19d clock set back 1 year: T never moves back, even with evidence around
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(3 * DAY, 6 * HOUR);
+    w.orders = w.sys - HOUR;
+    const before = await tOf(w);
+    w.sys -= 365 * DAY;
+    w.backup = w.sys;
+    let min = Infinity;
+    for (let i = 0; i < 10; i += 1) {
+      w.run(60 * 1000);
+      min = Math.min(min, await tOf(w));
+    }
+    check('C19d', 'PC clock set back 1 year: T does not move backward', min >= before, 'critical', `T went back ${days(before - min)} days`);
+  }
+
+  // C19e evidence only a few days ahead of T is still accepted
+  {
+    const w = world();
+    await w.boot();
+    await w.m.activate(key());
+    await w.step(2 * DAY, 6 * HOUR);
+    w.orders = w.sys + 3 * DAY;
+    const t = await tOf(w);
+    check('C19e', 'an order stamped 3 days ahead of T is still accepted', t >= w.orders, 'high', `T is ${days(w.orders - t)} days behind the order`);
   }
 }
 
@@ -1360,9 +1512,233 @@ async function groupRecovery() {
   check('R13', 'a successful recovery clears the old lock so a new one must be set', /verifyMasterKey\(machineId, candidateKey\)[\s\S]{0,120}clearLock\(\)/.test(mainSrc), 'high');
 }
 
+
+// ---------------------------------------------------------------- O. trusted online date
+async function groupOnline() {
+  const onl = R('electron/license/onlineTime');
+  const { spawnSync } = require('child_process');
+  const REAL0 = Date.UTC(2027, 0, 15, 12, 0, 0); // "today" for these tests (after the build's APP_MIN_DATE)
+  const key = () => issue().key;
+  const tOf = async (w) => Date.parse((await w.m.getStatus()).trustedNow);
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const near = (a, b, ms = 60 * 1000) => Math.abs(a - b) <= ms;
+  // Fake internet. vals = one behaviour per host: a number (its Date header), null (down / timeout), 'throw', or a function.
+  const serve = (w, vals) => {
+    w.calls = [];
+    w.fetchHttpDate = async (url, timeoutMs) => {
+      w.calls.push({ url, timeoutMs });
+      const v = vals[onl.ONLINE_TIME_URLS.indexOf(url)];
+      if (v === 'throw') throw new Error('network down');
+      return typeof v === 'function' ? v() : v;
+    };
+  };
+  const real3 = (w, off = 0) => [w.sys + off, w.sys + off + 2000, w.sys + off - 1000]; // 3 sources that agree
+  const newWorld = async () => {
+    const w = world({ sys: REAL0 });
+    await w.boot();
+    await w.m.activate(key());
+    return w;
+  };
+  // T 7 days ahead of the real date: the PC clock was typed a month forward (MAX_GAP step) and fixed again
+  const sevenAhead = async () => {
+    const w = await newWorld();
+    w.sys += 30 * DAY;
+    await w.m.getStatus();
+    w.sys -= 30 * DAY;
+    await w.m.getStatus();
+    return w;
+  };
+  // T stuck in 2030 (a calendar poisoned before the evidence cap), saved in every copy
+  const stuck2030 = async () => {
+    const w = await newWorld();
+    await w.shutdown();
+    const y = Date.UTC(2030, 5, 1);
+    w.stores.forEach((s) => (s.v = JSON.stringify({ ...JSON.parse(s.v), T: y, S: y })));
+    await w.boot();
+    return w;
+  };
+
+  // O01 (a) T is 7 days ahead of the real date; a valid online result puts it right
+  {
+    const w = await sevenAhead();
+    const before = await w.m.getStatus();
+    const ahead = Date.parse(before.trustedNow) - w.sys;
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const after = await w.m.getStatus();
+    check('O01', `T 7 days ahead of the real date (${days(ahead)}d): a valid online result makes T the real date`, near(ahead, 7 * DAY, 2 * HOUR) && near(Date.parse(after.trustedNow), w.sys), 'critical', `before +${days(ahead)}d, after ${after.trustedNow}`);
+    check('O01b', 'and the 7 days come back to the customer', after.daysLeft === before.daysLeft + 7 && after.onlineSyncState === 'ok' && after.lastOnlineSyncAt != null, 'high', `${before.daysLeft} -> ${after.daysLeft}, ${after.onlineSyncState}`);
+  }
+
+  // O02 (b) T stuck in the year 2030: expired because of it; one online result and the license is back
+  {
+    const w = await stuck2030();
+    const before = await w.m.getStatus();
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const after = await w.m.getStatus();
+    check('O02', `T stuck in 2030 (${before.state}): the online date makes T real and the license active again`, before.state === 'expired' && before.locked && near(Date.parse(after.trustedNow), w.sys) && after.state === 'active' && !after.locked && after.daysLeft >= 290, 'critical', `${before.state} -> ${after.state}, T=${after.trustedNow}, ${after.daysLeft}d`);
+  }
+
+  // O03 (c) which answers are believed
+  const believed = async (label, vals, expectAccepted) => {
+    const w = await sevenAhead();
+    const t0 = await tOf(w);
+    serve(w, typeof vals === 'function' ? vals(w) : vals);
+    let threw = false;
+    try {
+      await w.m.syncOnlineTime();
+    } catch {
+      threw = true;
+    }
+    const t1 = await tOf(w);
+    const ok = expectAccepted ? near(t1, w.sys) : t1 === t0;
+    check('O03', `${label}: ${expectAccepted ? 'accepted (T = real date)' : 'ignored (T unchanged, no error)'}`, !threw && ok, 'critical', `threw=${threw} T moved ${days(t1 - t0)}d`);
+  };
+  await believed('2 of 3 sources agree, 1 is an hour off', (w) => [w.sys, w.sys + 1500, w.sys + HOUR], true);
+  await believed('the median is used (3 sources within a few seconds)', (w) => [w.sys - 1000, w.sys, w.sys + 1000], true);
+  await believed('2 sources exactly 120 s apart', (w) => [w.sys, w.sys + 120000, null], true);
+  await believed('only 1 source works', (w) => [w.sys, null, null], false);
+  await believed('only 1 source works, the others throw', (w) => [w.sys, 'throw', 'throw'], false);
+  await believed('2 sources 121 s apart (disagree)', (w) => [w.sys, w.sys + 121000, null], false);
+  await believed('3 sources all more than 120 s apart', (w) => [w.sys, w.sys + 5 * 60000, w.sys + 10 * 60000], false);
+  await believed('all sources fail or time out', [null, 'throw', null], false);
+  {
+    const w = await sevenAhead();
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const urls = w.calls.map((c) => c.url).sort().join();
+    check('O03x', 'asks exactly the 3 listed HTTPS hosts once each, with the 5 s timeout', urls === [...onl.ONLINE_TIME_URLS].sort().join() && w.calls.every((c) => c.timeoutMs === 5000 && c.url.startsWith('https://')), 'high', urls);
+    const w2 = await sevenAhead();
+    serve(w2, [null, null, null]);
+    await w2.m.syncOnlineTime();
+    const st = await w2.m.getStatus();
+    check('O03y', 'a failed check only shows state "failed": nothing else about the license changes', st.onlineSyncState === 'failed' && st.lastOnlineSyncAt === null && st.state === 'active', 'medium', JSON.stringify([st.onlineSyncState, st.lastOnlineSyncAt, st.state]));
+  }
+
+  // O04 (d) implausible dates
+  {
+    const w = await sevenAhead();
+    const t0 = await tOf(w);
+    const old = Date.UTC(2026, 10, 15); // after the QA license was issued (Nov 10), before this build was released
+    serve(w, [old, old + 1000, old + 2000]);
+    await w.m.syncOnlineTime();
+    check('O04', 'an online date older than this build (APP_MIN_DATE) is ignored', (await tOf(w)) === t0, 'critical', `T moved ${days((await tOf(w)) - t0)}d`);
+
+    const v = world({ sys: REAL0 });
+    await v.boot();
+    await v.m.activate(issue({ now: Date.UTC(2027, 0, 10, 12) }).key); // license issued 5 days before "today"
+    const u0 = await tOf(v);
+    serve(v, [Date.UTC(2027, 0, 5, 12), Date.UTC(2027, 0, 5, 12, 0, 1), Date.UTC(2027, 0, 5, 12, 0, 2)]); // after the build, before the license
+    await v.m.syncOnlineTime();
+    check('O04b', 'an online date older than a license already seen (its issue date) is ignored', (await tOf(v)) === u0, 'critical', `T moved ${days((await tOf(v)) - u0)}d`);
+    serve(v, real3(v));
+    await v.m.syncOnlineTime();
+    check('O04c', 'control: a believable date in the same situation is accepted', near(await tOf(v), v.sys), 'high');
+  }
+
+  // O05 (e) POS off / offline for 40 days: T only believed 7 of them; the online date gives back the rest
+  {
+    const w = await newWorld();
+    await w.shutdown();
+    w.sleep(40 * DAY);
+    await w.boot();
+    const before = await w.m.getStatus();
+    const lag = w.sys - Date.parse(before.trustedNow);
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const after = await w.m.getStatus();
+    check('O05', `after 40 days offline T lags by ${days(lag)} days; the online date makes it jump to the real time`, near(lag, 33 * DAY, 2 * HOUR) && near(Date.parse(after.trustedNow), w.sys) && after.daysLeft === before.daysLeft - 33, 'critical', `lag ${days(lag)}d, days left ${before.daysLeft} -> ${after.daysLeft}`);
+  }
+
+  // O06 (f) PC clock typed +1 year: orders/backups carry the wrong date, T becomes real, warning shown, license active
+  {
+    const w = await newWorld();
+    const real = () => w.sys - 365 * DAY; // the true date while the PC clock is a year ahead
+    w.sys += 365 * DAY;
+    w.orders = w.sys;
+    w.backup = w.sys;
+    await w.m.getStatus();
+    serve(w, [real, () => real() + 1500, () => real() - 1000]);
+    await w.m.syncOnlineTime();
+    await w.step(10 * 60 * 1000, 60 * 1000); // the minute timer keeps running, orders keep the wrong date
+    const s = await w.m.getStatus();
+    check('O06', 'PC clock +1 year: T is the real date and stays there while refresh runs', near(Date.parse(s.trustedNow), real(), 15 * 60 * 1000), 'critical', `T=${s.trustedNow} real=${new Date(real()).toISOString()}`);
+    check('O06b', 'the clock warning is shown (it points at the PC date) and the license is active', !!s.clockWarning && s.state === 'active' && !s.locked && s.daysLeft >= 290, 'high', `${s.state} ${s.daysLeft}d warning=${!!s.clockWarning}`);
+  }
+
+  // O07 (g) restart after a sync (new manager, same stores)
+  {
+    const w = await sevenAhead();
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const callsBefore = w.calls.length;
+    await w.shutdown();
+    await w.boot();
+    const s = await w.m.getStatus();
+    check('O07', 'after a sync and a restart, T is still the real date', near(Date.parse(s.trustedNow), w.sys), 'critical', `T=${s.trustedNow}`);
+    check('O07b', 'the time of the last online check survives the restart; the restart itself asks nothing', s.lastOnlineSyncAt != null && s.onlineSyncState === 'ok' && w.calls.length === callsBefore, 'medium', `${s.lastOnlineSyncAt} ${s.onlineSyncState}`);
+    const rec = JSON.parse(w.stores[0].v);
+    check('O07c', 'storage format: the old fields are unchanged, "ol" is the only addition', ['T', 'S', 'lastRepair', 'w', 'ol'].every((k) => k in rec) && Object.keys(rec).length === 5, 'high', Object.keys(rec).join());
+    w.stores.forEach((st) => { const r = JSON.parse(st.v); delete r.ol; st.v = JSON.stringify(r); });
+    await w.boot();
+    const old = await w.m.getStatus();
+    check('O07d', 'an older saved record (no "ol") still loads: state "never", license unaffected', old.onlineSyncState === 'never' && old.lastOnlineSyncAt === null && old.state === 'active', 'high', `${old.onlineSyncState} ${old.state}`);
+  }
+
+  // O08 (h) the timer works while the POS is locked, and stop() really stops it
+  {
+    const w = await stuck2030();
+    serve(w, real3(w));
+    const lockedBefore = w.m.isLocked();
+    w.m.startOnlineSync(5, 3600000);
+    for (let i = 0; i < 150 && w.m.isLocked(); i += 1) await sleepMs(10);
+    w.m.stop();
+    const s = await w.m.getStatus();
+    check('O08', 'the timer syncs while the POS is locked: it unlocks itself once the date is verified', lockedBefore === true && !w.m.isLocked() && s.state === 'active' && near(Date.parse(s.trustedNow), w.sys), 'critical', `lockedBefore=${lockedBefore} state=${s.state}`);
+
+    const x = await sevenAhead();
+    serve(x, real3(x));
+    x.m.startOnlineSync(30, 3600000);
+    x.m.stop(); // before the first check fires
+    await sleepMs(120);
+    check('O08b', 'stop() cancels a check that has not started yet', x.calls.length === 0, 'high', `${x.calls.length} calls`);
+
+    const y = await sevenAhead();
+    const t0 = await tOf(y);
+    serve(y, [async () => { await sleepMs(40); return y.sys; }, async () => { await sleepMs(40); return y.sys; }, null]);
+    const pending = y.m.syncOnlineTime();
+    y.m.stop(); // shutting down while the answer is still on its way
+    await pending;
+    check('O08c', 'a check still waiting for the network when the POS shuts down is discarded', (await tOf(y)) === t0, 'high', `T moved ${days((await tOf(y)) - t0)}d`);
+  }
+
+  // O09 the timers never keep the app alive (unref'd)
+  {
+    const code = `const { createLicenseManager } = require(${JSON.stringify(path.join(ROOT, 'electron/license/licenseManager'))}); createLicenseManager({}).startOnlineSync(60000, 60000);`;
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, ['-e', code], { timeout: 8000 });
+    check('O09', 'the online-sync timers do not keep the process alive', r.status === 0 && !r.error && Date.now() - t0 < 6000, 'high', `status=${r.status} ${r.error || ''} ${String(r.stderr || '').slice(0, 120)}`);
+  }
+
+  // O10 measured: an ORDER stamped while the PC clock was wrong can still raise T again (applyEvidence is unchanged on purpose)
+  {
+    const w = await newWorld();
+    w.sys += 7 * DAY; // clock typed 7 days forward ...
+    w.orders = w.sys; // ... and the shop sells: that order carries the wrong date
+    await w.m.getStatus();
+    w.sys -= 7 * DAY; // clock fixed again
+    const ahead = (await tOf(w)) - w.sys;
+    serve(w, real3(w));
+    await w.m.syncOnlineTime();
+    const right = (await tOf(w)) - w.sys; // refresh() has applied the order evidence again
+    limit('O10', `T ${days(ahead)}d ahead, online date verified, but an order stamped during the wrong-clock week is still the newest: T is ${days(right)}d ahead again after the next refresh`, 'order evidence (<= 10 days ahead of T) is kept as it is on purpose; it re-raises T until a newer order exists or that date has passed');
+  }
+}
+
 // ---------------------------------------------------------------- run
 (async () => {
-  for (const g of [groupCrypto, groupExpiry, groupClock, groupHardware, groupGate, groupVendor, groupTiers, groupWallet, groupRecovery]) {
+  for (const g of [groupCrypto, groupExpiry, groupClock, groupHardware, groupGate, groupVendor, groupTiers, groupWallet, groupRecovery, groupOnline]) {
     try {
       await g();
     } catch (e) {

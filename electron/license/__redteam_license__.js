@@ -77,7 +77,7 @@ const mint = (over = {}) => issueLicense({ privateKey: vendor.privateKey, kid: '
 const results = [];
 function report(verdict, title, detail) {
   results.push({ verdict, title });
-  const tag = verdict === 'BLOCKED' ? '[BLOCKED] ' : verdict === 'LOOPHOLE' ? '[LOOPHOLE]' : '[LIMIT]   ';
+  const tag = verdict === 'BLOCKED' ? '[BLOCKED] ' : verdict === 'LOOPHOLE' ? '[LOOPHOLE]' : verdict === 'ACCEPTED' ? '[ACCEPTED]' : '[LIMIT]   ';
   console.log(`${tag} ${title}\n           ${detail}\n`);
 }
 
@@ -153,7 +153,27 @@ const days = (ms) => (ms / DAY).toFixed(1);
     a.clockStores.forEach((st) => st.poke({ ...st.peek(), T: T0 + 1 * DAY, S: T0 + 1 * DAY })); // every copy edited
     const b = boot(clk, { stores: a.clockStores, files: a.licenseFiles, orderMs });
     const s = await b.mgr.init();
-    report(s.state === 'expired' ? 'BLOCKED' : 'LOOPHOLE', 'Edit the saved calendar (all 3 copies) back to day 1, PC clock honest, orders exist', `after the edit the license is "${s.state}" (${s.daysLeft} days left).`);
+    // ACCEPTED (evidence cap trade-off): the newest order is 39 days ahead of the edited T, so it is ignored on purpose - it looks
+    // exactly like an order stamped by a wrong PC clock. Accepted by the product owner; online signed time is to restore stronger protection.
+    report(s.state === 'expired' ? 'BLOCKED' : 'ACCEPTED', 'Edit the saved calendar (all 3 copies) back to day 1, PC clock honest, orders exist', `after the edit the license is "${s.state}" (${s.daysLeft} days left). ACCEPTED evidence cap trade-off: orders/backups only repair an edit of up to 10 days (a poisoned PC clock must not drag T forward); online signed time is to restore stronger protection.`);
+  }
+
+  // 4b --------------------------------------------------------------
+  {
+    // Same edit, but only 9 days back: inside the 10-day evidence window, so the newest order still repairs it.
+    const clk = makeClock(T0);
+    const orderMs = { v: null };
+    const a = boot(clk, { orderMs });
+    await a.mgr.init();
+    await a.mgr.activate(mint({ plan: 'M30', now: new Date(T0) }).key);
+    clk.tick(31 * DAY); // the 30-day license has just ended; 9 days back (more than the 7-day MAX_GAP wins back alone) would look active without the order
+    orderMs.v = clk.sys;
+    assert(await a.mgr.getStatus(), 'expired');
+    await a.mgr.flush();
+    a.clockStores.forEach((st) => st.poke({ ...st.peek(), T: clk.sys - 9 * DAY, S: clk.sys - 9 * DAY })); // every copy edited back 9 days
+    const b = boot(clk, { stores: a.clockStores, files: a.licenseFiles, orderMs });
+    const s = await b.mgr.init();
+    report(s.state === 'expired' ? 'BLOCKED' : 'LOOPHOLE', 'Edit the saved calendar (all 3 copies) back by 9 days (inside the 10-day evidence window), PC clock honest, orders exist', `after the edit the license is "${s.state}" (${s.daysLeft} days left).`);
   }
 
   // 5 ---------------------------------------------------------------
@@ -337,7 +357,8 @@ const days = (ms) => (ms / DAY).toFixed(1);
 
   const loopholes = results.filter((r) => r.verdict === 'LOOPHOLE').length;
   const limits = results.filter((r) => r.verdict === 'LIMIT').length;
-  console.log(`Summary: ${results.filter((r) => r.verdict === 'BLOCKED').length} blocked, ${loopholes} loophole(s), ${limits} inherent limit(s) of offline licensing.`);
+  const accepted = results.filter((r) => r.verdict === 'ACCEPTED').length;
+  console.log(`Summary: ${results.filter((r) => r.verdict === 'BLOCKED').length} blocked, ${loopholes} loophole(s), ${limits} inherent limit(s) of offline licensing, ${accepted} accepted trade-off(s).`);
 
   function assert(status, expected) {
     if (status.state !== expected) throw new Error(`setup went wrong: expected ${expected}, got ${status.state}`);

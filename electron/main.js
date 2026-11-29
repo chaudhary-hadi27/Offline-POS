@@ -402,6 +402,7 @@ app.whenReady().then(async () => {
   });
   await licenseManager.init();
   licenseManager.start();
+  licenseManager.startOnlineSync(); // verified online date: first check ~10s from now, then every 6h (also while locked)
 
   // Automatic offline backup: runs shortly after the POS starts (when
   // the last good backup is older than 12h) and re-checks hourly. See

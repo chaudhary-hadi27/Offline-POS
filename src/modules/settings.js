@@ -255,6 +255,7 @@ export function renderSettings() {
       ${renderWalletList(status)}
       ${renderIncludedPages(status)}
       ${status.clockWarning ? `<p class="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">${esc(status.clockWarning)}</p>` : ''}
+      <p class="mb-5 text-xs text-ink-muted">${status.lastOnlineSyncAt ? `Date verified online: ${esc(new Date(status.lastOnlineSyncAt).toLocaleString())}` : 'Not verified yet'}</p>
 
       <div class="mb-5">
         <span class="mb-1.5 block text-sm font-medium text-ink-secondary">This PC's Hardware ID</span>

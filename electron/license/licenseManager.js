@@ -30,15 +30,31 @@
  * the vendor's real "now", so T is never allowed to be behind it. Each new
  * license (or repair code) therefore re-calibrates T.
  *
+ * ONLINE DATE (the one case where T may move BACKWARD): when the internet is reachable the POS
+ * asks 3 big HTTPS sites for the date (onlineTime.js). If at least 2 agree within 2 minutes that
+ * date is the real one and becomes T, forward or backward, which heals a calendar that is a week
+ * ahead (MAX_GAP) or stuck in the future. It is ignored when older than this build or older than a
+ * license already seen. Offline, or not sure = nothing changes, so offline use is exactly as above.
+ * It runs every 6 hours and also while the POS is locked. The time of the last good check is saved
+ * in an optional field ("ol") that older builds ignore.
+ *
  * T is remembered in 3 places (two files + the Windows registry). Those copies are
  * plain data an administrator can edit, so they are NOT the only proof of time:
- * the newest order and the last backup time in the database are ALWAYS used as a
- * floor for T (when they are no more than 10 days ahead of the PC clock - an order
- * stamped years ahead came from a wrong clock and is ignored). Putting T back by
- * editing the saved copies therefore does nothing while the restaurant has orders:
- * to hide the real date the cheater would have to put the PC clock itself back
- * (which makes every receipt and report show a wrong date) or delete sales
- * history. Saved values that are corrupt (non-numbers, outside 2020-2100) are ignored rather than trusted, so a damaged file can never stop the
+ * the newest order and the last backup time in the database are used as a
+ * floor for T - but only when they are believable for BOTH the PC clock and T itself:
+ * no more than 10 days ahead of the PC clock AND no more than 10 days ahead of T
+ * (T as it is when the check runs). Anything further ahead came from a wrong clock
+ * (a PC clock typed into 2030 stamps its orders and automatic backups 2030 too) and
+ * is IGNORED - not clamped: refresh() runs every minute, so a clamp would climb
+ * another 10 days each minute. Without the T limit such a backup would drag T to 2030,
+ * and because T never moves back and is saved in 3 places the license would stay
+ * expired after the clock is fixed (a new license cannot lower T either).
+ * Putting T back by up to 10 days by editing the saved copies therefore does nothing
+ * while the restaurant has orders: to hide the real date the cheater would have to put
+ * the PC clock itself back (which makes every receipt and report show a wrong date) or
+ * delete sales history. Trade-off: putting the saved copies back by MORE than 10 days
+ * is no longer repaired by the orders (they are then too far ahead of T to be believed).
+ * Saved values that are corrupt (non-numbers, outside 2020-2100) are ignored rather than trusted, so a damaged file can never stop the
  * POS from starting. Beyond this, a determined person with admin rights can still
  * cheat - that is the honest limit of offline licensing (see docs/LICENSING_GUIDE.md).
  *
@@ -58,12 +74,13 @@
 
 const crypto = require('crypto');
 const { cleanKeyText, normalizeHardwareId, verifySigned, LICENSE_PREFIX, REPAIR_PREFIX } = require('./licenseFormat');
+const onlineTime = require('./onlineTime');
 
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_GAP = 7 * DAY; // most "switched-off time" believed from the PC clock per event
 const RECONCILE = 36 * 60 * 60 * 1000; // PC clock this close to T = the clock is fine, adopt it
 const TOLERANCE = 2 * 60 * 1000; // normal drift between the PC clock and the monotonic timer
-const EVIDENCE_WINDOW = 10 * DAY; // newest order/backup only counts if not further ahead of the PC clock than this
+const EVIDENCE_WINDOW = 10 * DAY; // newest order/backup only counts if not further ahead of the PC clock AND of T than this
 // Saved calendar dates outside this range are garbage (corruption / tampering). NOTE: the range is
 // absolute on purpose - it must NOT be relative to the PC clock, because the PC clock itself may be
 // wrong (dead CMOS battery => 2009) while the saved calendar is perfectly right.
@@ -74,6 +91,8 @@ const PERSIST_STEP_MS = 15 * 60 * 1000; // how far T must advance before it is r
 const WARN_BEFORE_DAYS = 7;
 const HW_RETRY_MS = 3 * 60 * 1000; // how often to retry reading the OS machine id after a failed read
 const MAX_PAUSED_MS = 3 * 365 * DAY; // sanity cap on the total paused time of one license (tamper guard)
+const ONLINE_FIRST_SYNC_MS = 10 * 1000; // first online date check this long after start-up
+const ONLINE_SYNC_EVERY_MS = 6 * 60 * 60 * 1000; // then this often
 const SLOTS = ['premium', 'pro']; // a PC holds at most one license per tier; this is the order they are preferred in
 const keyId = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
 
@@ -113,6 +132,12 @@ function createLicenseManager(o) {
   let persistedT = 0;
   let cached = null;
   let timer = null;
+  let lastOnlineSyncAt = null; // the verified online date (epoch ms) at the last good sync
+  let onlineSyncState = null; // result of the last attempt: 'ok' | 'failed' (null = none yet in this run)
+  let syncing = false;
+  let syncGen = 0; // bumped by stop(): a check still waiting for the network is then discarded
+  let syncFirst = null;
+  let syncTimer = null;
   let savedText = null; // the licence text found on disk (kept so it can be re-checked)
   let lastHwRetry = 0;
 
@@ -152,6 +177,7 @@ function createLicenseManager(o) {
       }
       if (!rec || typeof rec !== 'object') continue;
       if (Number.isFinite(rec.lastRepair) && rec.lastRepair >= 0) lastRepair = Math.max(lastRepair, rec.lastRepair);
+      if (sane(rec.ol) && (!lastOnlineSyncAt || rec.ol > lastOnlineSyncAt)) lastOnlineSyncAt = rec.ol; // optional (new builds only)
       if (sane(rec.T) && (!best || rec.T > best.T)) best = { T: rec.T, S: sane(rec.S) ? rec.S : null };
       const w = rec.w;
       if (w && typeof w === 'object' && Number.isFinite(w.wv) && (!walletMeta || w.wv > walletMeta.wv)) walletMeta = w;
@@ -175,12 +201,12 @@ function createLicenseManager(o) {
    * destroying the restaurant's own sales history.
    */
   async function applyEvidence() {
-    const sys = now();
+    const ceiling = Math.min(now(), T) + EVIDENCE_WINDOW; // T as it is now: evidence must be plausible for the PC clock AND for T
     for (const fn of [o.getLatestOrderMs, o.getBackupMs]) {
       if (!fn) continue;
       try {
         const v = await fn();
-        if (Number.isFinite(v) && v <= sys + EVIDENCE_WINDOW) T = Math.max(T, v);
+        if (Number.isFinite(v) && v <= ceiling) T = Math.max(T, v); // out of range = ignored, never clamped
       } catch (err) {
         log('[license] evidence read failed', err);
       }
@@ -195,6 +221,7 @@ function createLicenseManager(o) {
       if (e) s[name] = { i: e.id, o: e.off, p: e.pausedAt };
     }
     const rec = { T, S: sLast, lastRepair, w: { wv, a: activeSlot, s, f: floors } };
+    if (lastOnlineSyncAt) rec.ol = lastOnlineSyncAt; // optional: older builds simply ignore it
     dirty = false;
     await Promise.all(stores.map((st) => st.write(rec)));
   }
@@ -391,6 +418,8 @@ function createLicenseManager(o) {
       trustedNow: new Date(T).toISOString(),
       systemNow: new Date(sys).toISOString(),
       clockWarning: null,
+      lastOnlineSyncAt: lastOnlineSyncAt ? new Date(lastOnlineSyncAt).toISOString() : null,
+      onlineSyncState: onlineSyncState || (lastOnlineSyncAt ? 'ok' : 'never'),
       plan: null,
       planLabel: null,
       customer: null,
@@ -686,17 +715,74 @@ function createLicenseManager(o) {
     return tiers.tierSatisfies(getTier(), need);
   }
 
+  // ---------- trusted online date ----------
+  /**
+   * Ask the internet what day it really is. When at least 2 sources agree (see onlineTime.js) and the
+   * date is believable (not older than this build, not older than a license already seen), that date
+   * becomes T: it may move forward OR backward. Offline / unsure = nothing happens. Never throws.
+   * Works whatever the license state (also when the POS is locked).
+   */
+  async function syncOnlineTime() {
+    if (syncing) return;
+    syncing = true;
+    const gen = syncGen;
+    try {
+      const net = await onlineTime.resolveOnlineTime(o.fetchHttpDate);
+      if (gen !== syncGen) return; // stop() was called while waiting
+      const newestIat = Math.max(0, ...SLOTS.map((n) => (slots[n] && Number.isFinite(slots[n].payload.iat) ? slots[n].payload.iat * 1000 : 0)));
+      if (net === null || net < onlineTime.APP_MIN_DATE || net < newestIat) {
+        onlineSyncState = 'failed';
+        return;
+      }
+      T = net;
+      sLast = now(); // fresh anchors, as after loading the calendar
+      monoLast = mono();
+      lastOnlineSyncAt = net;
+      onlineSyncState = 'ok';
+      calibrateFromLicense();
+      fallbackIfEnded();
+      await persistClock();
+      cached = buildStatus();
+      log('[license] date verified online');
+    } catch (err) {
+      onlineSyncState = 'failed';
+      log('[license] online date check failed', err);
+    } finally {
+      syncing = false;
+    }
+  }
+
+  /** First check shortly after start-up, then every 6 hours. The timers never keep the app alive. */
+  function startOnlineSync(firstMs = ONLINE_FIRST_SYNC_MS, everyMs = ONLINE_SYNC_EVERY_MS) {
+    stopOnlineSync();
+    const run = () => syncOnlineTime().catch((err) => log('[license] online sync failed', err));
+    syncFirst = setTimeout(() => {
+      run();
+      syncTimer = setInterval(run, everyMs);
+      syncTimer.unref?.();
+    }, firstMs);
+    syncFirst.unref?.();
+  }
+  function stopOnlineSync() {
+    syncGen += 1;
+    if (syncFirst) clearTimeout(syncFirst);
+    if (syncTimer) clearInterval(syncTimer);
+    syncFirst = null;
+    syncTimer = null;
+  }
+
   function start(everyMs = 60 * 1000) {
-    stop();
+    if (timer) clearInterval(timer);
     timer = setInterval(() => refresh().catch((err) => log('[license] refresh failed', err)), everyMs);
     timer.unref?.();
   }
   function stop() {
     if (timer) clearInterval(timer);
     timer = null;
+    stopOnlineSync();
   }
 
-  return { init, activate, useLicense, getStatus: refresh, isLocked, getTier, hasTier, start, stop, flush: persistClock };
+  return { init, activate, useLicense, getStatus: refresh, isLocked, getTier, hasTier, start, stop, flush: persistClock, syncOnlineTime, startOnlineSync };
 }
 
 /** Kept for compatibility: channels that work without a licence (the Free tier). See tiers.js. */
