@@ -7,6 +7,34 @@ import { toaster } from '../shell/toast.js';
 import { printAndNotify } from './shared/printReceipt.js';
 import { hydrateItemImages } from './shared/imageCache.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
+import { validateDiscount, itemDiscountAmount, orderDiscountAmount } from '../shell/discount.js';
+import { t } from '../shell/lang.js';
+import { renderCategorySidebar } from '../shell/categorySidebar.js';
+import { openNumpadPopup } from './shared/numpadPopup.js';
+import { getPaymentAccountIconSvg } from './shared/paymentIcons.js';
+import { getPrefs, setCartAccountDisplay } from '../shell/uiPrefs.js';
+import { confirmAction } from '../shell/confirmDialog.js';
+import { businessDateKey } from '../shell/businessDay.js';
+
+const HELD_BILLS_KEY = 'pos.heldBills.v1';
+
+function loadHeldBills() {
+  try {
+    const raw = localStorage.getItem(HELD_BILLS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHeldBills(list) {
+  try {
+    localStorage.setItem(HELD_BILLS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota
+  }
+}
 
 const ORDER_TYPES = ['Dine-In', 'Takeaway', 'Delivery'];
 
@@ -59,16 +87,29 @@ export function renderNewOrder() {
   let menuSearchTerm = '';
   let menuItems = [];
   let categories = [];
+  let accounts = [];
+  let selectedAccountId = null;
+  // Discount state: order-level discount (item discounts live on each cart line)
+  let orderDiscountType = null; // 'flat' | 'percent' | null
+  let orderDiscountValue = 0;
 
   function computeTotals() {
-    const subtotal = cart.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
-    const taxAmount = +(subtotal * (taxRate / 100)).toFixed(2);
-    // Delivery charge (Settings > Restaurant & Receipt) only applies
-    // when the cashier has picked "Delivery" - Dine-In/Takeaway orders
-    // never carry it, same as tax only applying once there's a cart.
+    let subtotal = 0;
+    let itemDiscountTotal = 0;
+    for (const l of cart) {
+      const lineTotal = +(l.quantity * l.unitPrice).toFixed(2);
+      subtotal += lineTotal;
+      itemDiscountTotal += itemDiscountAmount(l.discountType, l.discountValue, lineTotal);
+    }
+    subtotal = +subtotal.toFixed(2);
+    itemDiscountTotal = +itemDiscountTotal.toFixed(2);
+    const discountedSubtotal = +(subtotal - itemDiscountTotal).toFixed(2);
+    const orderDiscAmt = +orderDiscountAmount(orderDiscountType, orderDiscountValue, discountedSubtotal).toFixed(2);
+    const taxableSubtotal = +(discountedSubtotal - orderDiscAmt).toFixed(2);
+    const taxAmount = +(taxableSubtotal * (taxRate / 100)).toFixed(2);
     const deliveryFee = orderType === 'Delivery' ? (deliveryChargeOverride ?? deliveryCharge) : 0;
-    const total = +(subtotal + taxAmount + deliveryFee).toFixed(2);
-    return { subtotal, taxAmount, deliveryFee, total };
+    const total = +(taxableSubtotal + taxAmount + deliveryFee).toFixed(2);
+    return { subtotal, itemDiscountTotal, discountedSubtotal, orderDiscAmt, taxAmount, deliveryFee, total };
   }
 
   function addToCart(item, variant = null, qty = 1) {
@@ -118,43 +159,115 @@ export function renderNewOrder() {
     renderCart();
   }
 
-  function clearCart() {
+  function setLineDiscount(key, type, value) {
+    const line = cart.find((l) => l.key === key);
+    if (!line) return;
+    const lineTotal = +(line.unitPrice * line.quantity).toFixed(2);
+    const err = validateDiscount(type, value, lineTotal);
+    if (err) {
+      toaster.error(err);
+      renderCart();
+      return;
+    }
+    const num = Number(value) || 0;
+    line.discountType = num > 0 ? type : null;
+    line.discountValue = num > 0 ? num : 0;
+    renderCart();
+  }
+
+  let dayStartTime = '00:00';
+
+  async function clearCart(silent = false) {
     if (cart.length === 0) return;
+    if (!silent) {
+      const { total } = computeTotals();
+      const count = cart.reduce((s, l) => s + (l.quantity || 0), 0);
+      const ok = await confirmAction({
+        title: 'Clear Cart?',
+        message: `Remove all ${count} item(s) (${money(total)}) from the current order?`,
+        confirmLabel: 'Clear Cart',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     cart = [];
     deliveryChargeOverride = null;
+    orderDiscountType = null;
+    orderDiscountValue = 0;
     renderCart();
-    toaster.show('Cart cleared.', { duration: 1600 });
+    if (!silent) toaster.show('Cart cleared.', { duration: 1600 });
+  }
+
+  let heldBills = loadHeldBills();
+  let activeHeldId = null;
+
+  function syncHeldBadge() {
+    const badge = root.querySelector('#held-count-badge');
+    if (badge) {
+      badge.textContent = String(heldBills.length);
+      badge.classList.toggle('hidden', heldBills.length === 0);
+    }
   }
 
   function buildLayout() {
     root.innerHTML = `
       <div class="flex h-full w-full overflow-hidden">
         <section class="flex h-full flex-1 flex-col overflow-hidden border-r border-border">
-          <header class="flex items-center justify-between gap-3 border-b border-border px-6 py-4">
+          <header class="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
             <div>
-              <h1 class="font-display text-lg font-bold text-ink">New Order</h1>
-              <p class="text-xs text-ink-secondary">Tap an item to add it to the cart</p>
+              <h1 class="font-display text-xl font-bold text-ink">New Order</h1>
+              <p class="text-sm text-ink-secondary">${t('tap_to_add')}</p>
             </div>
-            <div class="w-56">${searchBarHtml({ placeholder: 'Search menu', id: 'menu-order-search' })}</div>
+            <div class="flex items-center gap-2.5">
+              <div class="w-56">${searchBarHtml({ placeholder: t('search_menu'), id: 'menu-order-search' })}</div>
+              <div class="relative inline-flex">
+                <button type="button" id="view-held-btn" title="Paused / Held Bills"
+                  class="ripple-host flex h-10 items-center gap-1.5 rounded-xl border border-border bg-surface-raised px-3 text-xs font-bold text-ink-secondary transition-colors hover:border-accent hover:text-accent">
+                  <span>⏸</span>
+                  <span>Paused</span>
+                </button>
+                <span id="held-count-badge" class="pointer-events-none hidden absolute -right-1.5 -top-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full border border-border bg-accent px-1 font-nums text-[11px] font-bold text-accent-ink shadow-sm">0</span>
+              </div>
+              <div class="relative inline-flex">
+                <button type="button" id="toggle-cart-btn" title="${t('show_hide_cart')}" aria-expanded="true"
+                  class="ripple-host flex h-10 w-10 items-center justify-center rounded-xl border border-accent bg-accent text-accent-ink shadow-card transition-colors hover:bg-accent-hover">
+                  <span class="h-5 w-5">${iconMarkup('cart')}</span>
+                </button>
+                <span id="cart-count-badge" class="pointer-events-none hidden absolute -right-1.5 -top-1.5 flex h-5 min-w-[20px] items-center justify-center rounded-full border border-border bg-surface-elevated px-1 font-nums text-[11px] font-bold text-ink shadow-sm">0</span>
+              </div>
+            </div>
           </header>
-          <div id="menu-tabs" class="flex flex-wrap gap-2 border-b border-border px-6 py-3"></div>
-          <div id="menu-grid" class="flex-1 overflow-y-auto px-6 py-5"></div>
+          <div class="flex flex-1 overflow-hidden">
+            <nav id="category-sidebar" class="flex w-36 flex-shrink-0 flex-col gap-1 overflow-y-auto border-r border-border bg-surface-raised p-2"></nav>
+            <div id="menu-grid" class="flex-1 overflow-y-auto px-5 py-4"></div>
+          </div>
         </section>
 
-        <aside class="flex h-full w-[400px] flex-shrink-0 flex-col overflow-hidden bg-surface-raised">
+        <aside id="order-cart-aside" style="width: var(--cart-width, 400px);" class="flex h-full flex-shrink-0 flex-col overflow-hidden bg-surface-raised transition-[width] duration-150 ease-out">
           <div class="border-b border-border p-5">
             <div id="order-type-buttons" class="grid grid-cols-3 gap-2"></div>
+            <div id="payment-account-buttons" class="mt-2.5 flex flex-wrap gap-1.5"></div>
             <div id="customer-fields" class="mt-4 flex flex-col gap-2.5"></div>
           </div>
 
           <div id="cart-lines" class="flex-1 overflow-y-auto p-5"></div>
 
           <div class="border-t border-border bg-surface p-5">
-            <div id="cart-totals" class="mb-4 flex flex-col gap-1.5 text-sm"></div>
-            <button type="button" id="submit-order-btn"
-              class="ripple-host w-full rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-white shadow-card transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-ink-muted">
-              Complete Order
-            </button>
+            <div id="cart-totals" class="mb-3 flex flex-col gap-2 text-base"></div>
+            <div class="flex gap-2">
+              <button type="button" id="clear-cart-btn" title="Clear entire cart (F4)"
+                class="ripple-host flex items-center justify-center rounded-xl border border-border bg-surface-raised px-3 py-3.5 text-ink-muted transition-colors hover:border-red-500 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-40">
+                <span class="block h-4 w-4">${iconMarkup('trash')}</span>
+              </button>
+              <button type="button" id="hold-bill-btn" title="Pause / Hold bill for seated customer (F8)"
+                class="ripple-host rounded-xl border border-border bg-surface-raised px-3.5 py-3.5 text-sm font-bold text-ink-secondary transition-colors hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40">
+                ⏸ Pause
+              </button>
+              <button type="button" id="submit-order-btn" title="Complete Order (F9 or Ctrl+Enter)"
+                class="ripple-host flex-1 rounded-xl bg-accent px-4 py-3.5 text-base font-bold text-accent-ink shadow-card transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-ink-muted">
+                ${t('complete_order')}
+              </button>
+            </div>
           </div>
         </aside>
       </div>
@@ -162,6 +275,7 @@ export function renderNewOrder() {
 
     setupGridAutoScroll(root.querySelector('#menu-grid'));
     renderOrderTypeButtons();
+    renderAccountButtons();
     renderCustomerFields();
     renderMenu();
     renderCart();
@@ -171,8 +285,89 @@ export function renderNewOrder() {
       renderMenuGrid();
     });
 
+    let cartOpen = true;
+    const toggleCartBtn = root.querySelector('#toggle-cart-btn');
+    const cartAside = root.querySelector('#order-cart-aside');
+    attachRipple(toggleCartBtn);
+    toggleCartBtn?.addEventListener('click', () => {
+      cartOpen = !cartOpen;
+      cartAside.style.width = cartOpen ? 'var(--cart-width, 400px)' : '0px';
+      toggleCartBtn.setAttribute('aria-expanded', String(cartOpen));
+      toggleCartBtn.classList.toggle('bg-accent', cartOpen);
+      toggleCartBtn.classList.toggle('text-accent-ink', cartOpen);
+      toggleCartBtn.classList.toggle('border-accent', cartOpen);
+      toggleCartBtn.classList.toggle('bg-surface-raised', !cartOpen);
+      toggleCartBtn.classList.toggle('text-ink-secondary', !cartOpen);
+      toggleCartBtn.classList.toggle('border-border', !cartOpen);
+    });
+
     root.querySelector('#submit-order-btn').addEventListener('click', submitOrder);
     attachRipple(root.querySelector('#submit-order-btn'));
+    root.querySelector('#clear-cart-btn')?.addEventListener('click', clearCart);
+    root.querySelector('#hold-bill-btn')?.addEventListener('click', openPauseBillModal);
+    root.querySelector('#view-held-btn')?.addEventListener('click', openPausedBillsManager);
+    syncHeldBadge();
+  }
+
+  function renderAccountButtons() {
+    const container = root.querySelector('#payment-account-buttons');
+    if (!container) return;
+    const saleAccounts = accounts.filter((a) => !a.is_petty);
+    if (saleAccounts.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    const mode = getPrefs().cartAccountDisplay || 'both';
+    const acctStyle = (type, selected) => {
+      if (type === 'bank') {
+        return selected
+          ? 'border-blue-600 bg-blue-600 text-white shadow-card'
+          : 'border-blue-500/40 bg-blue-500/10 text-ink hover:border-blue-500 hover:bg-blue-500/20';
+      }
+      if (type === 'wallet') {
+        return selected
+          ? 'border-emerald-600 bg-emerald-600 text-white shadow-card'
+          : 'border-emerald-500/40 bg-emerald-500/10 text-ink hover:border-emerald-500 hover:bg-emerald-500/20';
+      }
+      return selected
+        ? 'border-accent bg-accent text-accent-ink shadow-card'
+        : 'border-amber-500/40 bg-amber-500/10 text-ink hover:border-accent hover:bg-accent/15';
+    };
+
+    const nextMode = mode === 'both' ? 'icon' : mode === 'icon' ? 'name' : 'both';
+    const modeLabel = mode === 'both' ? 'Icon+Name' : mode === 'icon' ? 'Icon' : 'Name';
+
+    container.innerHTML = `
+      <div class="flex w-full flex-wrap items-center gap-1.5">
+        ${saleAccounts
+          .map((a) => {
+            const selected = Number(a.id) === Number(selectedAccountId);
+            const showIcon = mode === 'both' || mode === 'icon';
+            const showName = mode === 'both' || mode === 'name';
+            return `
+          <button type="button" data-acct-id="${a.id}" title="${a.name}"
+            class="acct-btn ripple-host flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition-all ${acctStyle(a.type, selected)}">
+            ${showIcon ? getPaymentAccountIconSvg(a, 'h-5 w-5') : ''}
+            ${showName ? `<span>${a.name}</span>` : ''}
+          </button>`;
+          })
+          .join('')}
+        <button type="button" id="acct-display-toggle" title="Switch: Icon + Name / Icon Only / Name Only"
+          class="ml-auto rounded-lg border border-border bg-surface px-2 py-1 text-[10px] font-semibold text-ink-muted hover:border-accent hover:text-accent">
+          ${modeLabel}
+        </button>
+      </div>`;
+    container.querySelectorAll('.acct-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedAccountId = Number(btn.dataset.acctId) || null;
+        renderAccountButtons();
+      });
+    });
+    container.querySelector('#acct-display-toggle')?.addEventListener('click', () => {
+      setCartAccountDisplay(nextMode);
+      renderAccountButtons();
+    });
+    attachRippleAll(container, '.acct-btn');
   }
 
   function renderOrderTypeButtons() {
@@ -180,7 +375,7 @@ export function renderNewOrder() {
     container.innerHTML = ORDER_TYPES.map(
       (type) => `
       <button type="button" data-type="${type}"
-        class="type-btn ripple-host rounded-xl border px-2 py-2.5 text-xs font-medium transition-colors
+        class="type-btn ripple-host rounded-xl border px-2 py-3 text-sm font-medium transition-colors
                ${type === orderType ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink-secondary hover:border-accent/30'}">
         ${type}
       </button>`
@@ -220,7 +415,7 @@ export function renderNewOrder() {
 
     container.innerHTML = `
       <div class="flex items-center justify-between">
-        <span class="text-xs font-medium text-ink-secondary">Customer</span>
+        <span class="text-xs font-medium text-ink-secondary">${t('customer')}</span>
         <button type="button" id="customer-search-toggle" title="Find existing customer"
           class="ripple-host flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-surface hover:text-accent">
           <span class="h-4 w-4">${iconMarkup('search')}</span>
@@ -228,19 +423,19 @@ export function renderNewOrder() {
       </div>
       <div id="customer-search-wrap" class="search-collapse">
         <div class="flex flex-col gap-1.5 pb-2.5">
-          <input type="text" id="customer-search-input" autocomplete="off" placeholder="Search by name or phone number"
+          <input type="text" id="customer-search-input" autocomplete="off" placeholder="${t('search_customer')}"
             class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" />
           <div id="customer-search-results" class="hidden flex-col gap-1 overflow-y-auto rounded-lg border border-border bg-surface p-1.5 shadow-card" style="max-height: 208px;"></div>
         </div>
       </div>
-      <input name="customerName" autocomplete="off" placeholder="Customer name (optional)" value="${prevName}"
+      <input name="customerName" autocomplete="off" placeholder="${t('customer_name')}" value="${prevName}"
         class="rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" />
       <input name="customerPhone" autocomplete="off" placeholder="Phone number (optional)" value="${prevPhone}"
         class="rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20" />
       <div id="customer-match" class="hidden flex-col gap-1.5"></div>
       ${
         orderType === 'Delivery'
-          ? `<textarea name="customerAddress" placeholder="Delivery address (required)" rows="2"
+          ? `<textarea name="customerAddress" placeholder="${t('customer_address')}" rows="2"
                class="rounded-lg border border-border bg-surface px-3 py-2 text-sm focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20">${prevAddress}</textarea>`
           : ''
       }
@@ -424,72 +619,57 @@ export function renderNewOrder() {
   }
 
   function renderMenuTabs() {
-    const tabsEl = root.querySelector('#menu-tabs');
-    const tabs = ['All', ...categories];
-    tabsEl.innerHTML = tabs
-      .map(
-        (cat) => `
-        <button type="button" data-category="${cat}" ${cat === 'All' ? '' : 'draggable="true"'}
-          class="tab-btn ripple-host rounded-full border px-3 py-1.5 text-xs transition-colors ${cat === 'All' ? '' : 'cursor-grab active:cursor-grabbing'}
-                 ${cat === activeCategory ? 'border-accent bg-accent/10 text-accent' : 'border-border text-ink-secondary hover:border-accent/30'}">
-          ${cat}
-        </button>`
-      )
-      .join('');
-    tabsEl.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeCategory = btn.dataset.category;
+    const sidebarEl = root.querySelector('#category-sidebar');
+    if (!sidebarEl) return;
+    const countByCat = new Map();
+    for (const item of menuItems) {
+      countByCat.set(item.category, (countByCat.get(item.category) || 0) + 1);
+    }
+    const items = [
+      { key: 'All', label: 'All Items', count: menuItems.length, draggable: false },
+      ...categories.map((cat) => ({
+        key: cat,
+        label: cat,
+        count: countByCat.get(cat) || 0,
+        draggable: true,
+      })),
+    ];
+    renderCategorySidebar(sidebarEl, {
+      title: 'Categories',
+      headerIcon: 'utensils',
+      items,
+      activeKey: activeCategory,
+      onSelect: (key) => {
+        activeCategory = key;
         renderMenuTabs();
         renderMenuGrid();
-      });
-    });
-    attachRippleAll(tabsEl, '.tab-btn');
-
-    // Drag a category tab left/right to reorder it. "All" is a fixed
-    // pseudo-tab (not a real category) so it's excluded from dragging.
-    let draggedCategory = null;
-    tabsEl.querySelectorAll('.tab-btn[draggable="true"]').forEach((btn) => {
-      btn.addEventListener('dragstart', (e) => {
-        draggedCategory = btn.dataset.category;
-        e.dataTransfer.effectAllowed = 'move';
-        btn.classList.add('opacity-40');
-      });
-      btn.addEventListener('dragend', () => btn.classList.remove('opacity-40'));
-      btn.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        btn.classList.add('ring-2', 'ring-accent/50');
-      });
-      btn.addEventListener('dragleave', () => btn.classList.remove('ring-2', 'ring-accent/50'));
-      btn.addEventListener('drop', (e) => {
-        e.preventDefault();
-        btn.classList.remove('ring-2', 'ring-accent/50');
-        const targetCategory = btn.dataset.category;
-        if (!draggedCategory || draggedCategory === targetCategory) return;
-        const from = categories.indexOf(draggedCategory);
-        const to = categories.indexOf(targetCategory);
+      },
+      onReorder: (fromKey, toKey) => {
+        const from = categories.indexOf(fromKey);
+        const to = categories.indexOf(toKey);
         if (from === -1 || to === -1) return;
         categories.splice(from, 1);
-        categories.splice(to, 0, draggedCategory);
+        categories.splice(to, 0, fromKey);
         renderMenuTabs();
         saveCategoryOrder();
-      });
+      },
     });
   }
 
   function menuCardThumb(item) {
     if (!item.image_path) {
-      return `<span class="flex aspect-square w-full items-center justify-center rounded-lg bg-surface-raised text-ink-muted">
-                <span class="h-6 w-6">${iconMarkup('utensils')}</span>
+      return `<span style="height: var(--item-thumb-h, 148px);" class="flex w-full items-center justify-center rounded-lg bg-surface-raised text-ink-muted transition-[height] duration-150 ease-out">
+                <span class="h-8 w-8">${iconMarkup('utensils')}</span>
               </span>`;
     }
-    return `<img data-image-path="${item.image_path}" alt="" class="aspect-square w-full rounded-lg object-cover opacity-0 transition-opacity duration-200 bg-surface-raised" />`;
+    return `<img data-image-path="${item.image_path}" alt="" style="height: var(--item-thumb-h, 148px);" class="w-full rounded-lg object-cover opacity-0 transition-[opacity,height] duration-200 bg-surface-raised" />`;
   }
 
   function menuCardPriceLine(item) {
     const variants = item.priceVariants || [];
-    if (variants.length === 0) return `<p class="font-nums text-sm text-accent">${money(item.price)}</p>`;
+    if (variants.length === 0) return `<p class="font-nums text-base font-extrabold text-accent">${money(item.price)}</p>`;
     const min = Math.min(...variants.map((v) => v.price));
-    return `<p class="font-nums text-xs text-accent">${variants.length} options from ${money(min)}</p>`;
+    return `<p class="font-nums text-base font-bold text-accent">From ${money(min)}</p>`;
   }
 
   /**
@@ -604,7 +784,7 @@ export function renderNewOrder() {
 
           <button type="button" id="item-detail-add" ${item.is_available ? '' : 'disabled'}
             class="ripple-host w-full rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-white shadow-card transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-ink-muted">
-            Add to Cart
+            ${t('add_to_cart')}
           </button>
         </div>
       </div>
@@ -664,28 +844,30 @@ export function renderNewOrder() {
     }
 
     if (visible.length === 0) {
-      gridEl.innerHTML = `<p class="px-2 py-10 text-center text-sm text-ink-muted">${menuItems.length === 0 ? 'No items in this category.' : 'No items match your search.'}</p>`;
+      gridEl.innerHTML = `<p class="px-2 py-10 text-center text-sm text-ink-muted">${menuItems.length === 0 ? t('no_items_category') : t('no_items_search')}</p>`;
       return;
     }
 
     gridEl.innerHTML = `
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+      <div class="grid gap-3.5" style="grid-template-columns: repeat(auto-fill, minmax(var(--item-card-min, 230px), 1fr));">
         ${visible
           .map(
             (item) => `
           <div data-card-id="${item.id}" draggable="true"
-            class="menu-card group flex cursor-pointer flex-col gap-2 rounded-xl border border-border bg-surface p-2.5 transition-all
-                   ${item.is_available ? 'hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-card-hover' : 'opacity-45'}">
+            style="padding: calc(12px * var(--item-card-scale, 1)); gap: calc(10px * var(--item-card-scale, 1));"
+            class="menu-card group flex cursor-pointer flex-col rounded-xl border border-border bg-surface shadow-card transition-all
+                   ${item.is_available ? 'hover:-translate-y-0.5 hover:border-accent/60 hover:shadow-card-hover' : 'opacity-45'}">
             ${menuCardThumb(item)}
-            <div class="flex items-center gap-2">
-              <div class="min-w-0 flex-1 px-0.5">
-                <p class="truncate text-sm font-medium text-ink">${item.name}</p>
-                ${menuCardPriceLine(item)}
+            <div class="flex items-end justify-between gap-2 pt-0.5">
+              <div class="min-w-0 flex-1">
+                <p class="truncate font-bold leading-snug text-ink" style="font-size: calc(15.5px * var(--item-card-scale, 1));" title="${item.name}">${item.name}</p>
+                <div style="font-size: calc(15px * var(--item-card-scale, 1));">${menuCardPriceLine(item)}</div>
                 ${!item.is_available ? '<p class="text-[11px] text-ink-muted">Out of stock</p>' : ''}
               </div>
               <button type="button" data-add-id="${item.id}" ${item.is_available ? '' : 'disabled'} title="Add to cart"
-                class="add-btn ripple-host flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-card transition-transform hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:bg-border-strong">
-                <span class="text-lg leading-none">+</span>
+                style="width: calc(36px * var(--item-card-scale, 1)); height: calc(36px * var(--item-card-scale, 1)); font-size: calc(19px * var(--item-card-scale, 1));"
+                class="add-btn ripple-host flex flex-shrink-0 items-center justify-center rounded-lg bg-accent font-bold leading-none text-accent-ink shadow-card transition-transform hover:scale-105 hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:bg-border-strong disabled:text-ink-muted">
+                +
               </button>
             </div>
           </div>`
@@ -776,48 +958,71 @@ export function renderNewOrder() {
     const linesEl = root.querySelector('#cart-lines');
     const totalsEl = root.querySelector('#cart-totals');
     const submitBtn = root.querySelector('#submit-order-btn');
+    const badgeEl = root.querySelector('#cart-count-badge');
+    if (badgeEl) {
+      const totalQty = cart.reduce((s, l) => s + (l.quantity || 0), 0);
+      badgeEl.textContent = String(totalQty);
+      badgeEl.classList.toggle('hidden', totalQty === 0);
+    }
 
     if (cart.length === 0) {
       linesEl.innerHTML = `
         <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
           <span class="h-8 w-8 text-ink-muted">${iconMarkup('receipt')}</span>
-          <p class="text-sm text-ink-muted">Cart is empty</p>
+          <p class="text-sm text-ink-muted">${t('cart_empty')}</p>
         </div>`;
     } else {
       linesEl.innerHTML = cart
-        .map(
-          (line) => `
+        .map((line) => {
+          const lineGross = +(line.unitPrice * line.quantity).toFixed(2);
+          const discType = line.discountType || 'flat';
+          const discVal = line.discountValue || 0;
+          const discAmt = itemDiscountAmount(line.discountType, discVal, lineGross);
+          const lineNet = +(lineGross - discAmt).toFixed(2);
+          return `
         <div class="cart-line-enter mb-2.5 flex flex-col gap-2 rounded-xl border border-border bg-surface p-3">
-          <div class="flex items-center gap-2.5">
-            ${cartThumb(line)}
-            <p class="min-w-0 flex-1 truncate text-sm font-medium text-ink" title="${line.name}">${line.name}</p>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-              <div class="flex flex-shrink-0 items-center gap-1 rounded-lg border border-border bg-surface-raised px-2 py-1.5">
-                <span class="text-[11px] text-ink-muted">Rs.</span>
-                <input type="number" min="0" step="0.01" data-price-key="${line.key}" value="${line.unitPrice}"
-                  title="Custom price for this order"
-                  class="w-14 bg-transparent text-right font-nums text-xs text-ink-secondary focus:outline-none" />
-              </div>
-              <div class="flex flex-shrink-0 items-center gap-1">
-                <button type="button" data-qty-minus="${line.key}" class="ripple-host flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-border text-ink-secondary hover:border-accent/40 hover:text-accent">-</button>
-                <input type="number" min="1" step="1" data-qty-key="${line.key}" value="${line.quantity}"
-                  title="Click to type a custom quantity"
-                  class="w-10 flex-shrink-0 rounded-md border border-border bg-surface-raised px-1 py-1.5 text-center font-nums text-sm text-ink focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/20" />
-                <button type="button" data-qty-plus="${line.key}" class="ripple-host flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-border text-ink-secondary hover:border-accent/40 hover:text-accent">+</button>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+              ${cartThumb(line)}
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-bold text-ink" title="${line.name}">${line.name}</p>
+                <button type="button" data-price-popup="${line.key}" title="Click to change unit price"
+                  class="font-nums text-xs text-ink-secondary hover:text-accent">
+                  ${money(line.unitPrice)} each ✎
+                </button>
               </div>
             </div>
-            <div class="flex flex-shrink-0 items-center gap-2">
-              <p class="font-nums text-xs font-medium text-ink-muted">${money(line.unitPrice * line.quantity)}</p>
-              <button type="button" data-remove-key="${line.key}" title="Remove from cart"
-                class="ripple-host flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-accent/10 hover:text-accent">
-                <span class="h-3.5 w-3.5">${iconMarkup('close')}</span>
+            <button type="button" data-remove-key="${line.key}" title="Remove from cart"
+              class="ripple-host flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-red-500/15 hover:text-red-400">
+              <span class="h-3.5 w-3.5">${iconMarkup('close')}</span>
+            </button>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1">
+              <button type="button" data-qty-minus="${line.key}" class="ripple-host flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-raised font-bold text-ink-secondary hover:border-accent hover:text-accent">-</button>
+              <button type="button" data-qty-popup="${line.key}" title="Click to enter quantity"
+                class="ripple-host flex h-8 min-w-[40px] items-center justify-center rounded-lg border border-border bg-surface-raised px-2 font-nums text-sm font-bold text-ink hover:border-accent hover:text-accent">
+                ${line.quantity}
               </button>
+              <button type="button" data-qty-plus="${line.key}" class="ripple-host flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-raised font-bold text-ink-secondary hover:border-accent hover:text-accent">+</button>
+            </div>
+
+            <button type="button" data-item-disc-popup="${line.key}"
+              class="ripple-host rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                discAmt > 0
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                  : 'border-border bg-surface-raised text-ink-secondary hover:border-accent hover:text-accent'
+              }">
+              ${discAmt > 0 ? `-${money(discAmt)}` : '+ Disc'}
+            </button>
+
+            <div class="text-right">
+              ${discAmt > 0 ? `<p class="font-nums text-[11px] text-ink-muted line-through">${money(lineGross)}</p>` : ''}
+              <p class="font-nums text-sm font-bold text-ink">${money(lineNet)}</p>
             </div>
           </div>
-        </div>`
-        )
+        </div>`;
+        })
         .join('');
 
       hydrateItemImages(linesEl);
@@ -836,83 +1041,392 @@ export function renderNewOrder() {
           if (line) setQuantity(key, line.quantity + 1);
         });
       });
-      linesEl.querySelectorAll('[data-qty-key]').forEach((input) => {
-        input.addEventListener('focus', () => input.select());
-        const commit = () => {
-          const qty = Math.floor(Number(input.value));
-          if (!Number.isFinite(qty) || qty < 0) {
-            const line = cart.find((l) => l.key === input.dataset.qtyKey);
-            input.value = line ? line.quantity : 1;
-            return;
-          }
-          setQuantity(input.dataset.qtyKey, qty);
-        };
-        input.addEventListener('blur', commit);
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') input.blur();
+      linesEl.querySelectorAll('[data-qty-popup]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const line = cart.find((l) => l.key === btn.dataset.qtyPopup);
+          if (!line) return;
+          openNumpadPopup({
+            title: `Quantity: ${line.name}`,
+            subtitle: `${money(line.unitPrice)} each`,
+            value: line.quantity,
+            min: 0,
+            step: 1,
+            allowDecimal: false,
+            onApply: ({ value }) => setQuantity(line.key, Math.floor(value)),
+          });
+        });
+      });
+      linesEl.querySelectorAll('[data-price-popup]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const line = cart.find((l) => l.key === btn.dataset.pricePopup);
+          if (!line) return;
+          openNumpadPopup({
+            title: `Unit Price: ${line.name}`,
+            subtitle: `Qty: ${line.quantity}`,
+            value: line.unitPrice,
+            min: 0,
+            step: 10,
+            allowDecimal: true,
+            onApply: ({ value }) => setCustomPrice(line.key, value),
+          });
+        });
+      });
+      linesEl.querySelectorAll('[data-item-disc-popup]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const line = cart.find((l) => l.key === btn.dataset.itemDiscPopup);
+          if (!line) return;
+          const lineGross = +(line.unitPrice * line.quantity).toFixed(2);
+          openNumpadPopup({
+            title: `Discount: ${line.name}`,
+            subtitle: `Item total: ${money(lineGross)}`,
+            value: line.discountValue || 0,
+            allowDiscountMode: true,
+            discountType: line.discountType || 'flat',
+            baseAmount: lineGross,
+            onApply: ({ value, type }) => setLineDiscount(line.key, type, value),
+          });
         });
       });
       linesEl.querySelectorAll('[data-remove-key]').forEach((btn) => {
         btn.addEventListener('click', () => removeLine(btn.dataset.removeKey));
       });
-      linesEl.querySelectorAll('[data-price-key]').forEach((input) => {
-        let originalValue = input.value;
-        input.addEventListener('focus', () => (originalValue = input.value));
-        input.addEventListener('blur', () => {
-          const price = Number(input.value);
-          if (!Number.isFinite(price) || price < 0) {
-            input.value = originalValue;
-            return;
-          }
-          if (String(price) !== originalValue) setCustomPrice(input.dataset.priceKey, price);
-        });
-        input.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') input.blur();
-        });
-      });
       attachRippleAll(linesEl, '.ripple-host');
     }
 
-    const { subtotal, taxAmount, deliveryFee, total } = computeTotals();
+    const { subtotal, itemDiscountTotal, discountedSubtotal, orderDiscAmt, taxAmount, deliveryFee, total } = computeTotals();
     totalsEl.innerHTML = `
-      <div class="flex justify-between text-ink-secondary"><span>Subtotal</span><span class="font-nums">${money(subtotal)}</span></div>
-      <div class="flex justify-between text-ink-secondary"><span>Tax (${taxRate}%)</span><span class="font-nums">${money(taxAmount)}</span></div>
+      <div class="flex items-center justify-between text-sm font-semibold text-ink">
+        <span>${t('subtotal')}</span>
+        <span class="font-nums text-base font-bold">${money(subtotal)}</span>
+      </div>
+      ${itemDiscountTotal > 0 ? `<div class="flex items-center justify-between text-sm font-semibold text-emerald-400"><span>${t('item_discounts')}</span><span class="font-nums font-bold">-${money(itemDiscountTotal)}</span></div>` : ''}
+      <div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-surface-raised px-3 py-2 text-sm">
+        <span class="font-semibold text-ink">${t('order_discount')}</span>
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="order-disc-popup-btn"
+            class="ripple-host rounded-lg border px-3 py-1 text-xs font-bold transition-colors ${
+              orderDiscAmt > 0
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                : 'border-border bg-surface text-ink-secondary hover:border-accent hover:text-accent'
+            }">
+            ${orderDiscAmt > 0 ? `-${money(orderDiscAmt)}` : '+ Add Discount'}
+          </button>
+          ${orderDiscAmt > 0 ? `<button type="button" id="order-disc-clear-btn" title="Clear discount" class="rounded-lg px-1.5 py-1 text-xs font-bold text-ink-muted hover:bg-red-500/15 hover:text-red-400">×</button>` : ''}
+        </div>
+      </div>
+      ${taxRate > 0 || taxAmount > 0 ? `<div class="flex items-center justify-between text-sm text-ink-secondary"><span>${t('tax')} (${taxRate}%)</span><span class="font-nums font-semibold">${money(taxAmount)}</span></div>` : ''}
       ${
         orderType === 'Delivery'
-          ? `<div class="flex items-center justify-between text-ink-secondary">
-               <span>Delivery Charge</span>
-               <span class="flex items-center gap-1 rounded-lg border border-border bg-surface-raised px-2 py-1">
-                 <span class="text-[11px] text-ink-muted">Rs.</span>
-                 <input type="number" min="0" step="0.01" id="delivery-charge-input" value="${deliveryFee}"
-                   title="Override the default delivery charge for this order"
-                   class="w-14 bg-transparent text-right font-nums text-xs text-ink-secondary focus:outline-none" />
-               </span>
+          ? `<div class="flex items-center justify-between text-sm text-ink-secondary">
+               <span class="font-medium">${t('delivery_fee')}</span>
+               <button type="button" id="delivery-fee-popup-btn"
+                 class="ripple-host rounded-lg border border-border bg-surface-raised px-3 py-1 font-nums text-sm font-bold text-ink hover:border-accent hover:text-accent">
+                 ${money(deliveryFee)} ✎
+               </button>
              </div>`
           : ''
       }
-      <div class="flex justify-between border-t border-border pt-1.5 text-base font-bold text-ink"><span>Total</span><span class="font-nums">${money(total)}</span></div>
+      <div class="flex items-center justify-between border-t border-border pt-2.5 text-xl font-extrabold text-ink">
+        <span>${t('total')}</span>
+        <span class="font-nums text-accent">${money(total)}</span>
+      </div>
     `;
+    totalsEl.querySelector('#order-disc-clear-btn')?.addEventListener('click', () => {
+      orderDiscountType = null;
+      orderDiscountValue = 0;
+      renderCart();
+    });
+    totalsEl.querySelector('#order-disc-popup-btn')?.addEventListener('click', () => {
+      openNumpadPopup({
+        title: t('order_discount') || 'Order Discount',
+        subtitle: `Subtotal: ${money(discountedSubtotal)}`,
+        value: orderDiscountValue || 0,
+        allowDiscountMode: true,
+        discountType: orderDiscountType || 'flat',
+        baseAmount: discountedSubtotal,
+        onApply: ({ value, type }) => {
+          const err = validateDiscount(type, value, discountedSubtotal);
+          if (err) {
+            toaster.error(err);
+            return;
+          }
+          orderDiscountType = value > 0 ? type : null;
+          orderDiscountValue = value > 0 ? value : 0;
+          renderCart();
+        },
+      });
+    });
     submitBtn.disabled = cart.length === 0;
+    const holdBtn = root.querySelector('#hold-bill-btn');
+    if (holdBtn) holdBtn.disabled = cart.length === 0;
+    const clearBtn = root.querySelector('#clear-cart-btn');
+    if (clearBtn) clearBtn.disabled = cart.length === 0;
 
-    const deliveryInput = totalsEl.querySelector('#delivery-charge-input');
-    if (deliveryInput) {
-      let originalValue = deliveryInput.value;
-      deliveryInput.addEventListener('focus', () => {
-        originalValue = deliveryInput.value;
-        deliveryInput.select();
+    totalsEl.querySelector('#delivery-fee-popup-btn')?.addEventListener('click', () => {
+      openNumpadPopup({
+        title: t('delivery_fee') || 'Delivery Fee',
+        subtitle: 'Select a preset or enter custom delivery fee',
+        value: deliveryFee,
+        min: 0,
+        step: 50,
+        presets: deliveryPresets,
+        onApply: ({ value }) => setDeliveryChargeOverride(value),
       });
-      deliveryInput.addEventListener('blur', () => {
-        const amount = Number(deliveryInput.value);
-        if (!Number.isFinite(amount) || amount < 0) {
-          deliveryInput.value = originalValue;
-          return;
-        }
-        if (String(amount) !== originalValue) setDeliveryChargeOverride(amount);
-      });
-      deliveryInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') deliveryInput.blur();
+    });
+  }
+
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  }
+
+  function printProformaSlip(bill) {
+    const lines = bill.cart || [];
+    const totals = bill.totals || {};
+    const html = `
+      <!doctype html><html><head><meta charset="utf-8"><title>Running Bill - ${escHtml(bill.label)}</title>
+      <style>
+        body { font-family: monospace; width: 280px; margin: 0 auto; padding: 12px; color: #000; font-size: 12px; }
+        h2 { margin: 0 0 4px; text-align: center; font-size: 15px; }
+        p { margin: 2px 0; }
+        .sub { text-align: center; font-size: 11px; margin-bottom: 8px; }
+        table { width: 100%; border-collapse: collapse; margin: 8px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; }
+        th, td { padding: 4px 2px; text-align: left; }
+        .r { text-align: right; }
+        .tot { font-size: 14px; font-weight: bold; }
+      </style></head><body>
+        <h2>RUNNING BILL (UNPAID)</h2>
+        <p class="sub">${escHtml(bill.label)} · ${escHtml(bill.orderType)} · ${new Date(bill.pausedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+        ${bill.customerName ? `<p>Customer: ${escHtml(bill.customerName)} ${bill.customerPhone ? `(${escHtml(bill.customerPhone)})` : ''}</p>` : ''}
+        <table>
+          <thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Amt</th></tr></thead>
+          <tbody>
+            ${lines
+              .map((l) => {
+                const g = +(l.unitPrice * l.quantity).toFixed(2);
+                const d = itemDiscountAmount(l.discountType, l.discountValue || 0, g);
+                return `<tr><td>${escHtml(l.name)}</td><td class="r">${l.quantity}</td><td class="r">${(g - d).toLocaleString('en-PK')}</td></tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+        <p style="display:flex;justify-content:space-between;"><span>Subtotal:</span><span>${money(totals.subtotal)}</span></p>
+        ${totals.itemDiscountTotal + totals.orderDiscAmt > 0 ? `<p style="display:flex;justify-content:space-between;"><span>Discount:</span><span>-${money(totals.itemDiscountTotal + totals.orderDiscAmt)}</span></p>` : ''}
+        ${totals.taxAmount > 0 ? `<p style="display:flex;justify-content:space-between;"><span>Tax:</span><span>${money(totals.taxAmount)}</span></p>` : ''}
+        <p class="tot" style="display:flex;justify-content:space-between;margin-top:6px;"><span>TOTAL:</span><span>${money(totals.total)}</span></p>
+        <p class="sub" style="margin-top:12px;">Proforma Slip — Pay when finished</p>
+      </body></html>`;
+    const w = window.open('', '_blank', 'width=340,height=520');
+    if (!w) {
+      toaster.error('Popup blocked — allow popups to print running bill.');
+      return;
+    }
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    setTimeout(() => w.print(), 150);
+  }
+
+  function openPauseBillModal() {
+    if (cart.length === 0) return;
+    const custName = root.querySelector('[name="customerName"]')?.value.trim() || '';
+    const custPhone = root.querySelector('[name="customerPhone"]')?.value.trim() || '';
+    const custAddress = root.querySelector('[name="customerAddress"]')?.value.trim() || '';
+    const existing = activeHeldId ? heldBills.find((b) => b.id === activeHeldId) : null;
+    const defaultLabel = existing?.label || custName || `Table / Bill #${heldBills.length + 1}`;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-50 flex items-center justify-center p-4';
+    overlay.innerHTML = `
+      <div class="scrim fixed inset-0 bg-black/60 backdrop-blur-md"></div>
+      <form class="modal-pop relative z-10 w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-modal">
+        <h3 class="mb-1 font-display text-base font-bold text-ink">Pause / Hold Bill</h3>
+        <p class="mb-3 text-xs text-ink-secondary">Save this order while the customer is seated so you can serve others and add more items later.</p>
+        <label class="block text-xs font-semibold text-ink-secondary">Table / Customer Label
+          <input name="label" required value="${escHtml(defaultLabel)}" placeholder="e.g. Table 4, Ali"
+            class="mt-1 w-full rounded-xl border border-border bg-surface-raised px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none" />
+        </label>
+        <div class="mt-4 flex justify-end gap-2">
+          <button type="button" class="close-btn rounded-xl border border-border px-4 py-2 text-xs font-semibold text-ink-secondary">Cancel</button>
+          <button type="submit" class="ripple-host rounded-xl bg-accent px-4 py-2 text-xs font-bold text-accent-ink hover:bg-accent-hover">Pause Bill</button>
+        </div>
+      </form>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    overlay.querySelector('.scrim').addEventListener('click', close);
+    overlay.querySelectorAll('.close-btn').forEach((b) => b.addEventListener('click', close));
+    const inp = overlay.querySelector('input[name="label"]');
+    inp.focus();
+    inp.select();
+
+    overlay.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const label = inp.value.trim() || defaultLabel;
+      const totals = computeTotals();
+      const entry = {
+        id: existing ? existing.id : `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        pausedAt: new Date().toISOString(),
+        businessDayKey: businessDateKey(new Date(), dayStartTime),
+        orderType,
+        selectedAccountId,
+        customerName: custName,
+        customerPhone: custPhone,
+        customerAddress: custAddress,
+        deliveryChargeOverride,
+        orderDiscountType,
+        orderDiscountValue,
+        cart: cart.map((l) => ({ ...l })),
+        totals,
+      };
+      if (existing) {
+        heldBills = heldBills.map((b) => (b.id === existing.id ? entry : b));
+      } else {
+        heldBills = [entry, ...heldBills];
+      }
+      saveHeldBills(heldBills);
+      activeHeldId = null;
+      cart = [];
+      deliveryChargeOverride = null;
+      orderDiscountType = null;
+      orderDiscountValue = 0;
+      renderCustomerFields(false);
+      renderCart();
+      syncHeldBadge();
+      close();
+      toaster.success(`Paused "${label}" (${money(totals.total)}).`);
+    });
+  }
+
+  function resumeHeldBill(billId) {
+    const bill = heldBills.find((b) => b.id === billId);
+    if (!bill) return;
+    activeHeldId = bill.id;
+    orderType = bill.orderType || 'Dine-In';
+    selectedAccountId = bill.selectedAccountId || selectedAccountId;
+    deliveryChargeOverride = bill.deliveryChargeOverride ?? null;
+    orderDiscountType = bill.orderDiscountType || null;
+    orderDiscountValue = bill.orderDiscountValue || 0;
+    cart = (bill.cart || []).map((l) => ({ ...l }));
+    renderOrderTypeButtons();
+    renderAccountButtons();
+    renderCustomerFields(false);
+    const nameEl = root.querySelector('[name="customerName"]');
+    const phoneEl = root.querySelector('[name="customerPhone"]');
+    const addrEl = root.querySelector('[name="customerAddress"]');
+    if (nameEl && bill.customerName) nameEl.value = bill.customerName;
+    if (phoneEl && bill.customerPhone) phoneEl.value = bill.customerPhone;
+    if (addrEl && bill.customerAddress) addrEl.value = bill.customerAddress;
+    renderCart();
+    const todayKey = businessDateKey(new Date(), dayStartTime);
+    const billDayKey = bill.businessDayKey || businessDateKey(new Date(bill.pausedAt), dayStartTime);
+    if (billDayKey !== todayKey) {
+      toaster.show(`Resumed "${bill.label}" from a previous day — complete or clear when ready.`, { duration: 3500 });
+    } else {
+      toaster.success(`Resumed "${bill.label}". Add items or complete order.`);
+    }
+  }
+
+  function openPausedBillsManager() {
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-50 flex items-center justify-center p-4';
+    const todayKey = businessDateKey(new Date(), dayStartTime);
+    const isPrevDay = (b) => (b.businessDayKey || businessDateKey(new Date(b.pausedAt), dayStartTime)) !== todayKey;
+
+    function renderList() {
+      const oldBillsCount = heldBills.filter(isPrevDay).length;
+      overlay.innerHTML = `
+        <div class="scrim fixed inset-0 bg-black/60 backdrop-blur-md"></div>
+        <div class="modal-pop relative z-10 flex max-h-[84vh] w-full max-w-2xl flex-col rounded-2xl border border-border bg-surface p-5 shadow-modal">
+          <div class="mb-3 flex items-center justify-between border-b border-border pb-3">
+            <div>
+              <h3 class="font-display text-lg font-bold text-ink">Paused / Seated Bills (${heldBills.length})</h3>
+              <p class="text-xs text-ink-secondary">Resume to add more items, print a running slip, or complete final payment</p>
+            </div>
+            <button type="button" class="close-btn rounded-lg p-1 text-ink-muted hover:text-ink"><span class="block h-5 w-5">${iconMarkup('close')}</span></button>
+          </div>
+          ${
+            oldBillsCount > 0
+              ? `<div class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs">
+                   <span class="font-semibold text-amber-400">⚠ ${oldBillsCount} paused bill(s) are from a previous business day.</span>
+                   <button type="button" id="clear-old-held-btn" class="rounded-lg border border-amber-500/50 bg-surface px-2.5 py-1 font-bold text-amber-400 hover:bg-amber-500/20">Clear Old Bills</button>
+                 </div>`
+              : ''
+          }
+          <div class="flex flex-1 flex-col gap-2.5 overflow-y-auto pr-1">
+            ${
+              heldBills.length === 0
+                ? '<p class="rounded-xl border border-dashed border-border p-8 text-center text-sm text-ink-muted">No paused bills right now. Use "⏸ Pause" in the cart to hold a seated customer\'s bill.</p>'
+                : heldBills
+                    .map((b) => {
+                      const count = (b.cart || []).reduce((s, l) => s + (l.quantity || 0), 0);
+                      const prev = isPrevDay(b);
+                      return `
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border ${prev ? 'border-amber-500/40' : 'border-border'} bg-surface-raised p-3.5">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2">
+                          <span class="font-display text-sm font-bold text-ink">${escHtml(b.label)}</span>
+                          <span class="rounded-md bg-accent/15 px-2 py-0.5 text-[10px] font-bold text-accent">${escHtml(b.orderType)}</span>
+                          ${prev ? '<span class="rounded-md bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-400">Prev Day</span>' : ''}
+                        </div>
+                        <p class="mt-0.5 text-xs text-ink-muted">${count} item(s) · Paused ${new Date(b.pausedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <span class="font-nums text-base font-extrabold text-accent">${money(b.totals?.total || 0)}</span>
+                        <button type="button" data-held-print="${b.id}" class="rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink-secondary hover:border-accent hover:text-accent">Print Bill</button>
+                        <button type="button" data-held-resume="${b.id}" class="rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-accent-ink hover:bg-accent-hover">Resume</button>
+                        <button type="button" data-held-del="${b.id}" class="rounded-lg border border-border px-2 py-1.5 text-xs text-ink-muted hover:border-red-500 hover:text-red-400">✕</button>
+                      </div>
+                    </div>`;
+                    })
+                    .join('')
+            }
+          </div>
+        </div>`;
+
+      const close = () => overlay.remove();
+      overlay.querySelector('.scrim').addEventListener('click', close);
+      overlay.querySelectorAll('.close-btn').forEach((b) => b.addEventListener('click', close));
+
+      overlay.querySelectorAll('[data-held-resume]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          close();
+          resumeHeldBill(btn.dataset.heldResume);
+        })
+      );
+      overlay.querySelectorAll('[data-held-print]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          const bill = heldBills.find((x) => x.id === btn.dataset.heldPrint);
+          if (bill) printProformaSlip(bill);
+        })
+      );
+      overlay.querySelectorAll('[data-held-del]').forEach((btn) =>
+        btn.addEventListener('click', () => {
+          heldBills = heldBills.filter((x) => x.id !== btn.dataset.heldDel);
+          if (activeHeldId === btn.dataset.heldDel) activeHeldId = null;
+          saveHeldBills(heldBills);
+          syncHeldBadge();
+          renderList();
+        })
+      );
+      overlay.querySelector('#clear-old-held-btn')?.addEventListener('click', async () => {
+        const ok = await confirmAction({
+          title: 'Clear Previous Day Bills?',
+          message: 'Remove all paused bills from previous business days? Active bills from today will be kept.',
+          confirmLabel: 'Clear Old Bills',
+          tone: 'danger',
+        });
+        if (!ok) return;
+        heldBills = heldBills.filter((x) => !isPrevDay(x));
+        if (activeHeldId && !heldBills.some((x) => x.id === activeHeldId)) activeHeldId = null;
+        saveHeldBills(heldBills);
+        syncHeldBadge();
+        renderList();
+        toaster.success('Previous day paused bills cleared.');
       });
     }
+
+    document.body.appendChild(overlay);
+    renderList();
   }
 
   async function submitOrder() {
@@ -952,12 +1466,31 @@ export function renderNewOrder() {
         customerAddress,
         taxRate,
         deliveryCharge: deliveryFee,
-        lines: cart.map((l) => ({ itemId: l.itemId, name: l.name, nameUrdu: l.nameUrdu, quantity: l.quantity, unitPrice: l.unitPrice })),
+        discountType: orderDiscountType,
+        discountValue: orderDiscountValue,
+        paymentAccountId: selectedAccountId,
+        lines: cart.map((l) => ({
+          itemId: l.itemId,
+          name: l.name,
+          nameUrdu: l.nameUrdu,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          discountType: l.discountType || null,
+          discountValue: l.discountValue || 0,
+        })),
       });
 
       lastOrderId = order.id;
+      if (activeHeldId) {
+        heldBills = heldBills.filter((b) => b.id !== activeHeldId);
+        activeHeldId = null;
+        saveHeldBills(heldBills);
+        syncHeldBadge();
+      }
       cart = [];
       deliveryChargeOverride = null;
+      orderDiscountType = null;
+      orderDiscountValue = 0;
       orderType = 'Dine-In';
       renderOrderTypeButtons();
       renderCustomerFields(false);
@@ -975,35 +1508,91 @@ export function renderNewOrder() {
 
   function handleKeydown(event) {
     if (!document.body.contains(root)) return;
-    if (event.key === 'Escape') {
-      clearCart();
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p') {
-      // Ctrl+P, not F5 - most 80/60-key laptop keyboards (very common
-      // in Pakistan on Dell/HP/Lenovo models) wire F5 to a hardware
-      // brightness/media function at the firmware level, so the key
-      // event never reliably reaches the browser/Electron layer to
-      // begin with. Ctrl+P is the universal "print" shortcut on every
-      // desktop OS (including Ubuntu/GNOME apps) and isn't claimed by
-      // any hardware function row.
+    const tag = event.target?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p') {
       event.preventDefault();
       if (lastOrderId) printAndNotify(lastOrderId);
       else toaster.show('No recent order to reprint yet.', { duration: 2200 });
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      if (cart.length > 0) {
+        event.preventDefault();
+        submitOrder();
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      root.querySelector('#menu-order-search')?.focus();
+      return;
+    }
+
+    if (event.key === 'F9' && cart.length > 0) {
+      event.preventDefault();
+      submitOrder();
+    } else if (event.key === 'F8' && cart.length > 0) {
+      event.preventDefault();
+      openPauseBillModal();
+    } else if (event.key === 'F7') {
+      event.preventDefault();
+      openPausedBillsManager();
+    } else if (event.key === 'F6' && cart.length > 0) {
+      event.preventDefault();
+      root.querySelector('#order-disc-popup-btn')?.click();
+    } else if (event.key === 'F4' && cart.length > 0) {
+      event.preventDefault();
+      clearCart();
+    } else if (!isTyping) {
+      if (event.key === 'Escape') {
+        clearCart();
+      } else if (event.key === '+' || event.key === '=') {
+        const last = cart[cart.length - 1];
+        if (last) {
+          event.preventDefault();
+          setQuantity(last.key, last.quantity + 1);
+        }
+      } else if (event.key === '-') {
+        const last = cart[cart.length - 1];
+        if (last) {
+          event.preventDefault();
+          setQuantity(last.key, last.quantity - 1);
+        }
+      } else if (event.key === '/') {
+        event.preventDefault();
+        root.querySelector('#menu-order-search')?.focus();
+      }
     }
   }
   document.addEventListener('keydown', handleKeydown);
   root._cleanup = () => document.removeEventListener('keydown', handleKeydown);
 
+  let deliveryPresets = [0, 50, 100, 150, 200];
+
   (async () => {
     try {
-      const [items, cats, settings] = await Promise.all([
+      const [items, cats, settings, accts] = await Promise.all([
         posApi.items.list({ onlyAvailable: false }),
         posApi.items.listCategories(),
         posApi.settings.getAll(),
+        posApi.accounts.list().catch(() => []),
       ]);
       menuItems = items;
       categories = applySavedCategoryOrder(cats, settings.menu_category_order);
+      accounts = accts;
+      selectedAccountId = (accounts.find((a) => a.is_default) || accounts[0])?.id || null;
       taxRate = Number(settings.default_tax_rate || 0);
       deliveryCharge = Number(settings.delivery_charge || 0);
+      dayStartTime = settings.day_start_time || '00:00';
+      if (settings.delivery_charge_presets) {
+        const parsed = String(settings.delivery_charge_presets)
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isFinite(n) && n >= 0);
+        if (parsed.length > 0) deliveryPresets = parsed.slice(0, 8);
+      }
       buildLayout();
     } catch (err) {
       toaster.error('Failed to load New Order: ' + err.message);

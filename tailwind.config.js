@@ -5,38 +5,47 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Light mode (client's primary theme)
-        surface: '#FFFFFF',
-        'surface-raised': '#F8F9FB',
+        surface: {
+          DEFAULT: 'var(--bg-card)',
+          raised: 'var(--bg-raised)',
+          main: 'var(--bg-main)',
+          sidebar: 'var(--bg-sidebar)',
+          elevated: 'var(--bg-elevated)',
+        },
         border: {
-          DEFAULT: '#E5E7EB',
-          strong: '#D1D5DB',
+          DEFAULT: 'var(--border-default)',
+          strong: 'var(--border-strong)',
         },
         ink: {
-          DEFAULT: '#111827', // primary text
-          secondary: '#1F2937', // client-specified secondary text
-          muted: '#6B7280',
+          DEFAULT: 'var(--text-primary)',
+          secondary: 'var(--text-secondary)',
+          muted: 'var(--text-muted)',
         },
         accent: {
-          DEFAULT: '#DC2626', // Crimson Red
-          hover: '#B91C1C',
-          soft: '#FEE2E2',
+          DEFAULT: 'var(--accent)',
+          hover: 'var(--accent-hover)',
+          soft: 'var(--accent-soft)',
+          ink: 'var(--accent-ink)',
         },
         success: {
-          DEFAULT: '#16A34A', // Green - "on"/"available" state for toggles
+          DEFAULT: '#16A34A',
           hover: '#15803D',
-          soft: '#DCFCE7',
+          soft: 'var(--success-soft)',
         },
         danger: {
-          DEFAULT: '#DC2626', // Red - "off"/"unavailable" state for toggles
+          DEFAULT: '#DC2626',
           hover: '#B91C1C',
-          soft: '#FEE2E2',
+          soft: 'var(--danger-soft)',
         },
-        // Night Shift mode
-        obsidian: {
-          DEFAULT: '#0F172A',
-          raised: '#161F36',
-          border: '#26314D',
+        warning: {
+          DEFAULT: '#F59E0B',
+          hover: '#D97706',
+          soft: 'var(--warning-soft)',
+        },
+        info: {
+          DEFAULT: '#3B82F6',
+          hover: '#2563EB',
+          soft: 'var(--info-soft)',
         },
       },
       fontFamily: {
@@ -44,12 +53,12 @@ export default {
         sans: ['Inter', 'system-ui', 'sans-serif'],
       },
       transitionTimingFunction: {
-        ubuntu: 'cubic-bezier(0.4, 0, 0.2, 1)',
+        ubuntu: 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
       boxShadow: {
-        card: '0 1px 2px 0 rgba(17, 24, 39, 0.04), 0 1px 3px 0 rgba(17, 24, 39, 0.06)',
-        'card-hover': '0 4px 10px -2px rgba(17, 24, 39, 0.08), 0 2px 4px -2px rgba(17, 24, 39, 0.06)',
-        modal: '0 20px 40px -8px rgba(17, 24, 39, 0.25)',
+        card: 'var(--shadow-card)',
+        'card-hover': 'var(--shadow-card-hover)',
+        modal: 'var(--shadow-modal)',
       },
     },
   },

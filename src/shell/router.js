@@ -4,9 +4,7 @@ import { renderDashboard } from './dashboard.js';
 import { renderModulePlaceholder } from './modulePlaceholder.js';
 import { createDock } from './dock.js';
 import { shellStore } from './state.js';
-import { toaster } from './toast.js';
 import { getModule } from './modules.js';
-import { pageAccess, accessMessage } from './license.js';
 import { renderMenuSetup } from '../modules/menuSetup.js';
 import { renderNewOrder } from '../modules/newOrder.js';
 import { renderOrderHistory } from '../modules/orderHistory.js';
@@ -14,6 +12,12 @@ import { renderCustomers } from '../modules/customers.js';
 import { renderAnalytics } from '../modules/analytics.js';
 import { renderSettings } from '../modules/settings.js';
 import { renderWhatsappDeals } from '../modules/whatsappDeals.js';
+import { renderAccounts } from '../modules/accounts.js';
+import { renderInventory } from '../modules/inventory.js';
+import { renderExpenses } from '../modules/expenses.js';
+import { renderAdminHub } from '../modules/adminHub.js';
+import { renderSmartKodeAi } from '../modules/smartkodeAi.js';
+import { ADMIN_HUB_MODULE } from './dockPrefs.js';
 
 // Real module renderers built so far. Anything not listed here falls
 // back to the placeholder (nothing should be missing by Phase 4's end).
@@ -23,6 +27,10 @@ const MODULE_RENDERERS = {
   'order-history': renderOrderHistory,
   customers: renderCustomers,
   analytics: renderAnalytics,
+  'smartkode-ai': renderSmartKodeAi,
+  accounts: renderAccounts,
+  inventory: renderInventory,
+  expenses: renderExpenses,
   settings: renderSettings,
   'whatsapp-deals': renderWhatsappDeals,
 };
@@ -37,7 +45,7 @@ const MODULE_RENDERERS = {
  * the brief's literal description rather than branching into
  * separate "forward"/"back" directions.
  */
-export function createRouter({ onRequestPalette, requireAccess, isLocked = () => false }) {
+export function createRouter({ onRequestPalette, requireAccess }) {
   const root = document.createElement('div');
   root.className = 'flex h-full w-full overflow-hidden bg-surface';
 
@@ -53,6 +61,7 @@ export function createRouter({ onRequestPalette, requireAccess, isLocked = () =>
 
   function buildContent(routeId) {
     if (routeId === 'dashboard') return renderDashboard({ onNavigate: handleNavigateRequest });
+    if (routeId === 'admin-hub') return renderAdminHub({ onNavigate: handleNavigateRequest });
     const renderer = MODULE_RENDERERS[routeId];
     return renderer ? renderer() : renderModulePlaceholder(routeId);
   }
@@ -69,18 +78,9 @@ export function createRouter({ onRequestPalette, requireAccess, isLocked = () =>
 
   async function navigate(routeId) {
     const current = shellStore.get().route;
-    // No valid license: Settings is the only page that opens (the main
-    // process refuses the data calls too, so this is just the polite part).
-    // The license decides which pages open: Free = Settings only, Pro = all but WhatsApp,
-    // Premium = everything. (The main process refuses the data calls too; this is the polite part.)
-    if (routeId !== 'dashboard' && !pageAccess(routeId).allowed) {
-      toaster.error(accessMessage(routeId));
-      if (isLocked() && current !== 'settings') return navigate('settings');
-      return;
-    }
     if (routeId === current) return;
 
-    const targetModule = getModule(routeId);
+    const targetModule = routeId === 'admin-hub' ? ADMIN_HUB_MODULE : getModule(routeId);
     if (targetModule?.secured) {
       if (!secureSessionActive) {
         const granted = await requireAccess();

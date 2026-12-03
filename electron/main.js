@@ -23,22 +23,7 @@ if (app.isPackaged) {
 const CH = require('./ipc-channels');
 const { initDatabase, getDb, closeDatabase } = require('./database/db');
 const { createBackupManager } = require('./backup/backupService');
-const { createLicenseManager } = require('./license/licenseManager');
 const whatsappTiming = require('./whatsapp/timing');
-const { requiredTierForChannel, tierSatisfies, refusalMessage } = require('./license/tiers');
-const { getHardwareId } = require('./license/hardwareId');
-const { createClockStores, createLicenseFiles } = require('./license/licenseStorage');
-const { latestOrderMs, backupStateMs } = require('./license/evidence');
-const { PUBLIC_KEYS, MIN_LICENSE_EPOCH } = require('./license/publicKeys');
-
-// Development-only licence bypass. The file is NOT shipped in the installer, so
-// in an installed build this stays false no matter what (see license/devBypass.js).
-let isDevBypassEnabled = () => false;
-try {
-  ({ isDevBypassEnabled } = require('./license/devBypass'));
-} catch {
-  // not present in production builds - expected
-}
 const { seedMenuIfEmpty, backfillMissingUrduNames } = require('./database/seedItems');
 
 // Repositories - the ONLY place in the app that touches SQL.
@@ -52,6 +37,14 @@ const securityRepo = require('./database/repositories/security');
 const settingsRepo = require('./database/repositories/settings');
 const analyticsRepo = require('./database/repositories/analytics');
 const whatsappMarketingRepo = require('./database/repositories/whatsappMarketing');
+const accountsRepo = require('./database/repositories/accounts');
+const inventoryRepo = require('./database/repositories/inventory');
+const expensesRepo = require('./database/repositories/expenses');
+const suppliersRepo = require('./database/repositories/suppliers');
+const reportsRepo = require('./database/repositories/reports');
+const auditRepo = require('./database/repositories/audit');
+const smartkodeAiRepo = require('./database/repositories/smartkodeAi');
+const aiService = require('./ai/aiService');
 const { printReceipt, buildReceiptHtmlForOrder } = require('./print/printReceipt');
 const { invalidatePaperWidthCache } = require('./print/printerCapabilities');
 const { getOrCreateMachineId } = require('./security/machineId');
@@ -73,7 +66,6 @@ let mainWindow = null;
 let machineId = null;
 let userDataDir = null;
 let backupManager = null;
-let licenseManager = null;
 
 // The window/taskbar icon while the app is running. Drop your logo at
 // build/icon.png (see build/README.md) - this picks it up automatically,
@@ -138,15 +130,6 @@ function createWindow() {
 function safeHandle(channel, handler) {
   ipcMain.handle(channel, async (_event, ...args) => {
     try {
-      // License gate. This is enforced HERE, in the main process, for every
-      // call - hiding buttons in the UI is not what protects the POS. While
-      // locked (no license / invalid / expired) only Settings, Backup and
-      // the license screen itself work.
-      if (licenseManager) {
-        const need = requiredTierForChannel(channel, CH);
-        const have = licenseManager.getTier();
-        if (!tierSatisfies(have, need)) throw new Error(refusalMessage(have, need));
-      }
       const data = await handler(...args);
       return { success: true, data };
     } catch (err) {
@@ -263,10 +246,9 @@ function registerIpcHandlers() {
   safeHandle(CH.SETTINGS_GET_ALL, () => settingsRepo.getAllSettings());
   safeHandle(CH.SETTINGS_SET, (entries) => {
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('Invalid settings.');
-    // WhatsApp sending speed: Premium only, and the safe limits / risk confirmation are enforced HERE,
+    // WhatsApp sending speed: safe limits and risk confirmation are enforced HERE,
     // not just on the screen (see whatsapp/timing.js).
     if (whatsappTiming.touchesTimingKeys(entries)) {
-      if (!licenseManager.hasTier('premium')) throw new Error(refusalMessage(licenseManager.getTier(), 'premium'));
       entries = whatsappTiming.validateTimingEntries(entries, settingsRepo.getAllSettings());
     }
     const result = settingsRepo.setSettings(entries);
@@ -280,7 +262,7 @@ function registerIpcHandlers() {
   });
 
   // ---------- Printer ----------
-  safeHandle(CH.PRINTER_PRINT_RECEIPT, (orderId) => printReceipt(orderId));
+  safeHandle(CH.PRINTER_PRINT_RECEIPT, (orderId, opts) => printReceipt(orderId, opts));
   safeHandle(CH.PRINTER_GET_RECEIPT_HTML, (orderId) => buildReceiptHtmlForOrder(orderId));
   safeHandle(CH.PRINTER_LIST_PRINTERS, async () => {
     if (!mainWindow) return [];
@@ -344,11 +326,6 @@ function registerIpcHandlers() {
     return true;
   });
 
-  // ---------- Licensing ----------
-  safeHandle(CH.LICENSE_GET_STATUS, () => licenseManager.getStatus());
-  safeHandle(CH.LICENSE_ACTIVATE, (text) => licenseManager.activate(text));
-  safeHandle(CH.LICENSE_USE, (slot) => licenseManager.useLicense(String(slot)));
-
   // ---------- Backup / restore ----------
   safeHandle(CH.BACKUP_GET_STATUS, () => backupManager.getStatus());
   safeHandle(CH.BACKUP_RUN_NOW, () => backupManager.runNow());
@@ -376,6 +353,87 @@ function registerIpcHandlers() {
   // Generic relative-path -> data URL resolver (works for both
   // item-images/ and deal-images/ since it just joins userDataDir).
   safeHandle(CH.WHATSAPP_IMAGE_GET, (relativePath) => getItemImageDataUrl(userDataDir, relativePath));
+
+  // Accounts & Petty Cash
+  safeHandle(CH.ACCOUNT_LIST, (opts) => accountsRepo.listAccounts(opts));
+  safeHandle(CH.ACCOUNT_CREATE, (payload) => accountsRepo.createAccount(payload));
+  safeHandle(CH.ACCOUNT_RENAME, (payload) => accountsRepo.renameAccount(payload));
+  safeHandle(CH.ACCOUNT_DELETE, (payload) => accountsRepo.deleteAccount(payload));
+  safeHandle(CH.ACCOUNT_CASH_IN, (payload) => accountsRepo.recordCashIn(payload));
+  safeHandle(CH.ACCOUNT_CASH_OUT, (payload) => accountsRepo.recordCashOut(payload));
+  safeHandle(CH.ACCOUNT_TRANSFER, (payload) => accountsRepo.transferBetweenAccounts(payload));
+  safeHandle(CH.ACCOUNT_LIST_TXNS, (filters) => accountsRepo.listAccountTransactions(filters));
+  safeHandle(CH.ACCOUNT_RECONCILE, (payload) => accountsRepo.recordCashReconciliation(payload));
+  safeHandle(CH.ACCOUNT_LIST_RECONCILIATIONS, (filters) => accountsRepo.listCashReconciliations(filters));
+
+  // Inventory & Reinvestment
+  safeHandle(CH.INVENTORY_LIST, (filters) => inventoryRepo.listInventoryItems(filters));
+  safeHandle(CH.INVENTORY_LIST_CATEGORIES, () => inventoryRepo.listInventoryCategories());
+  safeHandle(CH.INVENTORY_ADD_CATEGORY, (name) => inventoryRepo.addInventoryCategory(name));
+  safeHandle(CH.INVENTORY_RENAME_CATEGORY, (oldName, newName) => inventoryRepo.renameInventoryCategory(oldName, newName));
+  safeHandle(CH.INVENTORY_DELETE_CATEGORY, (categoryName, options) => inventoryRepo.deleteInventoryCategory(categoryName, options));
+  safeHandle(CH.INVENTORY_CREATE, (payload) => inventoryRepo.createInventoryItem(payload));
+  safeHandle(CH.INVENTORY_UPDATE, (id, payload) => inventoryRepo.updateInventoryItem(id, payload));
+  safeHandle(CH.INVENTORY_DELETE, (id) => inventoryRepo.deleteInventoryItem(id));
+  safeHandle(CH.INVENTORY_PURCHASE, (payload) => inventoryRepo.recordPurchase(payload));
+  safeHandle(CH.INVENTORY_PURCHASE_BATCH, (payload) => inventoryRepo.recordPurchaseBatch(payload));
+  safeHandle(CH.INVENTORY_ADJUST, (payload) => inventoryRepo.adjustStock(payload));
+  safeHandle(CH.INVENTORY_LIST_MOVEMENTS, (filters) => inventoryRepo.listMovements(filters));
+  safeHandle(CH.INVENTORY_LIST_PURCHASES, (filters) => inventoryRepo.listPurchases(filters));
+  safeHandle(CH.INVENTORY_REINVESTMENT, (filters) => inventoryRepo.getReinvestmentSummary(filters));
+  safeHandle(CH.INVENTORY_SET_MENU_LINK, (payload) => inventoryRepo.setMenuInventoryLink(payload));
+  safeHandle(CH.INVENTORY_LIST_MENU_LINKS, () => inventoryRepo.listMenuInventoryLinks());
+  safeHandle(CH.REINVEST_LIST_FUNDS, () => inventoryRepo.listReinvestmentFunds());
+  safeHandle(CH.REINVEST_CREATE_FUND, (payload) => inventoryRepo.createReinvestmentFund(payload));
+  safeHandle(CH.REINVEST_DELETE_FUND, (id) => inventoryRepo.deleteReinvestmentFund(id));
+  safeHandle(CH.REINVEST_ALLOCATE, (payload) => inventoryRepo.allocateToFund(payload));
+  safeHandle(CH.REINVEST_TRANSFER, (payload) => inventoryRepo.transferBetweenFunds(payload));
+  safeHandle(CH.REINVEST_RELEASE, (payload) => inventoryRepo.releaseFromFund(payload));
+  safeHandle(CH.REINVEST_LIST_TXNS, (filters) => inventoryRepo.listFundTxns(filters));
+
+  // Expenses
+  safeHandle(CH.EXPENSE_RECORD, (payload) => expensesRepo.recordExpense(payload));
+  safeHandle(CH.EXPENSE_REVERSE, (expenseId) => expensesRepo.reverseExpense(expenseId));
+  safeHandle(CH.EXPENSE_PAY_CREDIT, (payload) => expensesRepo.payCreditExpense(payload));
+  safeHandle(CH.EXPENSE_LIST, (filters) => expensesRepo.listExpenses(filters));
+  safeHandle(CH.EXPENSE_LIST_CATEGORIES, () => expensesRepo.listExpenseCategories());
+  safeHandle(CH.EXPENSE_STAFF_LIST, (payMonth) => expensesRepo.listStaff(payMonth));
+  safeHandle(CH.EXPENSE_STAFF_CREATE, (payload) => expensesRepo.createStaff(payload));
+  safeHandle(CH.EXPENSE_STAFF_DELETE, (id) => expensesRepo.deleteStaff(id));
+  safeHandle(CH.EXPENSE_STAFF_DEDUCT, (payload) => expensesRepo.addStaffDeduction(payload));
+  safeHandle(CH.EXPENSE_STAFF_PAY, (payload) => expensesRepo.payStaffSalary(payload));
+  safeHandle(CH.EXPENSE_ADD_CATEGORY, (name) => expensesRepo.addExpenseCategory(name));
+  safeHandle(CH.EXPENSE_RENAME_CATEGORY, (oldName, newName) => expensesRepo.renameExpenseCategory(oldName, newName));
+  safeHandle(CH.EXPENSE_DELETE_CATEGORY, (categoryName, options) => expensesRepo.deleteExpenseCategory(categoryName, options));
+
+  // Suppliers & Payables
+  safeHandle(CH.SUPPLIER_LIST, () => suppliersRepo.listSuppliers());
+  safeHandle(CH.SUPPLIER_CREATE, (payload) => suppliersRepo.createSupplier(payload));
+  safeHandle(CH.SUPPLIER_DELETE, (id, options) => suppliersRepo.deleteSupplier(id, options));
+  safeHandle(CH.SUPPLIER_LEDGER, (supplierId) => suppliersRepo.getSupplierLedger(supplierId));
+  safeHandle(CH.SUPPLIER_ADVANCE, (payload) => suppliersRepo.recordSupplierAdvance(payload));
+  safeHandle(CH.SUPPLIER_RETURN, (payload) => suppliersRepo.returnToSupplier(payload));
+  safeHandle(CH.PAYABLE_LIST, (filters) => suppliersRepo.listPayables(filters));
+  safeHandle(CH.PAYABLE_PAY, (payload) => suppliersRepo.paySupplierPayable(payload));
+  safeHandle(CH.PAYABLE_LIST_PAYMENTS, (filters) => suppliersRepo.listSupplierPayments(filters));
+
+  // Financial Reports & Audit
+  safeHandle(CH.REPORT_PNL, (range) => reportsRepo.getProfitAndLoss(range));
+  safeHandle(CH.REPORT_ALERTS_LEAKAGE, (range) => reportsRepo.getAlertsAndLeakage(range));
+  safeHandle(CH.AUDIT_LIST, (filters) => auditRepo.listAuditLogs(filters));
+
+  // SmartKode AI & Business Intelligence
+  safeHandle(CH.AI_DASHBOARD, (params) => smartkodeAiRepo.getAiDashboard(params));
+  safeHandle(CH.AI_PREDICT, (params) => smartkodeAiRepo.runPrediction(params));
+  safeHandle(CH.AI_GOALS_LIST, () => smartkodeAiRepo.listGoals());
+  safeHandle(CH.AI_GOALS_SAVE, (goal) => smartkodeAiRepo.saveGoal(goal));
+  safeHandle(CH.AI_GOALS_DELETE, (id) => smartkodeAiRepo.deleteGoal(id));
+  safeHandle(CH.AI_GET_SETTINGS, () => aiService.getProviderSettings());
+  safeHandle(CH.AI_SAVE_SETTINGS, (payload) => aiService.saveProviderSettings(payload));
+  safeHandle(CH.AI_TEST_PROVIDER, (provider) => aiService.testProviderConnectivity(provider));
+  safeHandle(CH.AI_ASK, (payload) => aiService.askAssistant(payload));
+  safeHandle(CH.AI_VOICE_PARSE, ({ audioBytes, mimeType, textOverride }) => aiService.parseVoiceCommand({ audioBytes, mimeType, textOverride }));
+  safeHandle(CH.AI_VOICE_EXECUTE, ({ intent, fields }) => aiService.executeVoiceAction({ intent, fields }));
 }
 
 app.whenReady().then(async () => {
@@ -384,25 +442,6 @@ app.whenReady().then(async () => {
   seedMenuIfEmpty(itemsRepo);
   backfillMissingUrduNames(itemsRepo);
   machineId = getOrCreateMachineId(userDataDir);
-
-  // Licensing. Must be ready BEFORE any IPC handler is registered, because
-  // every handler checks it (see safeHandle). In development only, setting
-  // POS_LICENSE_DEV=1 skips the check, but only from a source checkout: the bypass
-  // file is not part of the installer.
-  licenseManager = createLicenseManager({
-    getHardwareId: () => getHardwareId({ userDataDir }),
-    publicKeys: PUBLIC_KEYS,
-    minEpoch: MIN_LICENSE_EPOCH,
-    licenseFiles: createLicenseFiles({ userDataDir }),
-    clockStores: createClockStores({ userDataDir }),
-    getLatestOrderMs: () => latestOrderMs(getDb()),
-    getBackupMs: () => backupStateMs(userDataDir),
-    devBypass: isDevBypassEnabled({ app }),
-    log: (msg, err) => console.error(msg, err || ''),
-  });
-  await licenseManager.init();
-  licenseManager.start();
-  licenseManager.startOnlineSync(); // verified online date: first check ~10s from now, then every 6h (also while locked)
 
   // Automatic offline backup: runs shortly after the POS starts (when
   // the last good backup is older than 12h) and re-checks hourly. See
@@ -431,10 +470,6 @@ app.whenReady().then(async () => {
   // is currently open. If the window is ever recreated (macOS-style
   // activate flow) this still points at the live instance because it
   // re-reads `mainWindow` on every call rather than capturing it once.
-  // A running campaign must stop by itself when the licence runs out (see whatsappService.shouldStop).
-  // WhatsApp is a Premium feature: a campaign stops when the licence expires OR is replaced by a Pro key.
-  whatsappService.setLicenseGuard(() => (licenseManager ? !licenseManager.hasTier('premium') : false));
-
   // The sender gets the RAW saved settings and resolves them itself (whatsapp/timing.js) before every wait.
   whatsappService.setTimingProvider(() => settingsRepo.getAllSettings());
 
@@ -464,10 +499,6 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   if (backupManager) backupManager.stop();
-  if (licenseManager) {
-    licenseManager.stop();
-    licenseManager.flush().catch(() => {});
-  }
   closeDatabase();
   whatsappService.stopCampaign();
   whatsappService.flushCampaignState();

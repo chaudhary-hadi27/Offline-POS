@@ -4,7 +4,7 @@
  * Release pre-flight. Runs automatically before `npm run dist:win` and STOPS the build when
  * something that would hurt a customer or leak a secret is wrong. Run it any time:
  *
- *   npm run license:check
+ *   node scripts/check-license-config.js
  *
  * It lists the files the installer will contain (from package.json "build.files") and looks inside them.
  */
@@ -19,31 +19,11 @@ const warnings = [];
 const bad = (m) => problems.push(m);
 const warn = (m) => warnings.push(m);
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
-const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const pkg = JSON.parse(read('package.json'));
 const build = pkg.build || {};
 
-// ---- 1) licence public key
-{
-  let keys = [];
-  try {
-    keys = require(path.join(ROOT, 'electron/license/publicKeys.js')).PUBLIC_KEYS;
-  } catch (e) {
-    bad(`Cannot read electron/license/publicKeys.js (${e.message}).`);
-  }
-  if (!Array.isArray(keys) || keys.length === 0) bad('No licence public key. Run: npm run license:keys   (then keep license-keys/ safe).');
-  for (const k of keys || []) {
-    try {
-      const pub = crypto.createPublicKey(k.pem);
-      if (pub.asymmetricKeyType !== 'ed25519') bad(`Licence key ${k.kid} is not an Ed25519 key.`);
-    } catch {
-      bad(`Licence key ${k.kid} is not a valid public key.`);
-    }
-  }
-}
-
-// ---- 2) recovery public key (Forgot PIN)
+// ---- 1) recovery public key (Forgot PIN)
 {
   let keys = [];
   try {
@@ -61,7 +41,7 @@ const build = pkg.build || {};
   }
 }
 
-// ---- 3) what the installer will contain
+// ---- 2) what the installer will contain
 const patterns = build.files || [];
 const toRegex = (g) =>
   new RegExp(
@@ -96,18 +76,13 @@ for (const rel of packaged) {
   }
 }
 if (packaged.length === 0) warn('Could not list the packaged files (check build.files in package.json).');
-
-// ---- 4) development bypass must not ship, and must not be reachable another way
-if (!(build.files || []).includes('!electron/license/devBypass.js')) bad('package.json build.files must exclude "!electron/license/devBypass.js".');
-if (packaged.includes('electron/license/devBypass.js')) bad('electron/license/devBypass.js would be inside the installer.');
-if (/POS_LICENSE_DEV/.test(stripComments(read('electron/main.js')))) bad('electron/main.js reads POS_LICENSE_DEV directly; it must only go through license/devBypass.js.');
 if (packaged.some((f) => /__(selftest|redteam)/.test(f))) bad('Self-test files would be inside the installer.');
 
-// ---- 5) installer hardening
+// ---- 3) installer hardening
 if (!(build.nsis && build.nsis.perMachine === true)) warn('nsis.perMachine is not true: the app would be installed where a normal user can edit it.');
 if (!build.afterPack || !fs.existsSync(path.join(ROOT, build.afterPack))) warn('No afterPack fuses hook: the exe will not have run-as-node / NODE_OPTIONS switched off.');
 
-// ---- 6) git hygiene
+// ---- 4) git hygiene
 try {
   const ignore = read('.gitignore');
   if (!/^license-keys\/?$/m.test(ignore)) bad('.gitignore must contain "license-keys/".');
@@ -118,24 +93,6 @@ try {
   // not a git checkout
 }
 
-// ---- 7) every page is classified in the tier catalogue (a new page must not be silently free or open)
-try {
-  const tiers = require(path.join(ROOT, 'electron/license/tiers.js'));
-  const ids = [...read('src/shell/modules.js').matchAll(/\n    id: '([a-z-]+)'/g)].map((m) => m[1]).sort();
-  const cat = tiers.PAGES.map((p) => p.id).sort();
-  if (JSON.stringify(ids) !== JSON.stringify(cat)) bad(`Pages in the app (${ids.join(', ')}) and in electron/license/tiers.js (${cat.join(', ')}) differ. Add the new page to tiers.js.`);
-} catch (e) {
-  bad(`Could not check the tier catalogue: ${e.message}`);
-}
-
-const publicCount = (() => {
-  try {
-    return require(path.join(ROOT, 'electron/license/publicKeys.js')).PUBLIC_KEYS.length;
-  } catch {
-    return 0;
-  }
-})();
-
 warnings.forEach((w) => console.warn(`  Warning: ${w}`));
 if (problems.length) {
   console.error('\n' + '='.repeat(70));
@@ -145,4 +102,4 @@ if (problems.length) {
   console.error('='.repeat(70) + '\n');
   process.exit(1);
 }
-console.log(`Release check OK (${publicCount} licence key, recovery key present, ${packaged.length} files would be packaged, no private key or secret inside).`);
+console.log(`Release check OK (recovery key present, ${packaged.length} files would be packaged, no private key or secret inside).`);

@@ -1,5 +1,4 @@
 import { posApi } from './posApi.js';
-import { getTier, onLicenseChange } from './license.js';
 
 /**
  * A bar at the top of the app when a WhatsApp campaign was left unfinished (the app was closed or crashed
@@ -17,7 +16,7 @@ export function createCampaignBanner({ onOpen }) {
   }
 
   async function check() {
-    if (dismissed || getTier() !== 'premium') return hide();
+    if (dismissed) return hide();
     let st = null;
     try {
       st = await posApi.whatsapp.getCampaignState();
@@ -45,6 +44,5 @@ export function createCampaignBanner({ onOpen }) {
     });
   }
 
-  onLicenseChange(() => check());
   return { el, check };
 }

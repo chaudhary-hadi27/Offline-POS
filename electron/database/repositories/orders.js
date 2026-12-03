@@ -2,6 +2,9 @@
 
 const { getDb } = require('../db');
 const { getOpenShift, openShift } = require('./shifts');
+const { getDefaultAccount, applyAccountTransaction } = require('./accounts');
+const { deductInventoryForOrder, reverseInventoryForVoidOrder } = require('./inventory');
+const { logAudit } = require('./audit');
 
 /**
  * Creates an order + its line items atomically. If anything throws
@@ -25,27 +28,54 @@ function createOrder(payload) {
     throw new Error('Cannot submit an empty order.');
   }
 
-  const subtotal = payload.lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0);
   const taxRate = payload.taxRate ?? 0;
-  const taxAmount = +(subtotal * (taxRate / 100)).toFixed(2);
-  // Delivery charge is a flat fee (Settings > Restaurant & Receipt),
-  // separate from tax - it rides on top of subtotal+tax rather than
-  // being taxed itself. Non-delivery orders always pass 0/omit it.
   const deliveryCharge = +(payload.deliveryCharge || 0).toFixed(2);
-  const total = +(subtotal + taxAmount + deliveryCharge).toFixed(2);
+
+  // Compute subtotal and item-level discounts.
+  let subtotal = 0;
+  let itemDiscountTotal = 0;
+  for (const l of payload.lines) {
+    const lineTotal = +(l.quantity * l.unitPrice).toFixed(2);
+    subtotal += lineTotal;
+    const discType = l.discountType || null;
+    const discVal = +(l.discountValue || 0);
+    if (discType === 'flat') itemDiscountTotal += Math.min(discVal, lineTotal);
+    else if (discType === 'percent') itemDiscountTotal += +(lineTotal * Math.min(discVal, 100) / 100).toFixed(2);
+  }
+  subtotal = +subtotal.toFixed(2);
+  itemDiscountTotal = +itemDiscountTotal.toFixed(2);
+  const discountedSubtotal = +(subtotal - itemDiscountTotal).toFixed(2);
+
+  // Order-level discount.
+  const orderDiscType = payload.discountType || null;
+  const orderDiscVal = +(payload.discountValue || 0);
+  let orderDiscountAmount = 0;
+  if (orderDiscType === 'flat') orderDiscountAmount = Math.min(orderDiscVal, discountedSubtotal);
+  else if (orderDiscType === 'percent') orderDiscountAmount = +(discountedSubtotal * Math.min(orderDiscVal, 100) / 100).toFixed(2);
+  orderDiscountAmount = +orderDiscountAmount.toFixed(2);
+
+  const taxableSubtotal = +(discountedSubtotal - orderDiscountAmount).toFixed(2);
+  const taxAmount = +(taxableSubtotal * (taxRate / 100)).toFixed(2);
+  const total = +(taxableSubtotal + taxAmount + deliveryCharge).toFixed(2);
 
   const insertOrder = db.prepare(`
     INSERT INTO orders
       (shift_id, customer_id, customer_name, customer_phone, customer_address,
-       order_type, subtotal, tax_rate, tax_amount, delivery_charge, total, status)
+       order_type, subtotal, tax_rate, tax_amount, delivery_charge, total, status,
+       discount_type, discount_value, discount_amount, payment_account_id)
     VALUES
       (@shiftId, @customerId, @customerName, @customerPhone, @customerAddress,
-       @orderType, @subtotal, @taxRate, @taxAmount, @deliveryCharge, @total, 'COMPLETED')
+       @orderType, @subtotal, @taxRate, @taxAmount, @deliveryCharge, @total, 'COMPLETED',
+       @discountType, @discountValue, @discountAmount, @paymentAccountId)
   `);
 
   const insertLine = db.prepare(`
-    INSERT INTO order_items (order_id, item_id, item_name_snapshot, item_name_urdu_snapshot, quantity, unit_price, total_price)
-    VALUES (@orderId, @itemId, @itemName, @itemNameUrdu, @quantity, @unitPrice, @totalPrice)
+    INSERT INTO order_items
+      (order_id, item_id, item_name_snapshot, item_name_urdu_snapshot,
+       quantity, unit_price, total_price, discount_type, discount_value, discount_amount)
+    VALUES
+      (@orderId, @itemId, @itemName, @itemNameUrdu,
+       @quantity, @unitPrice, @totalPrice, @discountType, @discountValue, @discountAmount)
   `);
 
   const runTransaction = db.transaction(() => {
@@ -60,6 +90,7 @@ function createOrder(payload) {
     // in it. Settings > Scheduled Business Hours still governs what
     // counts as "Today" in Order History, independent of this.
     const shift = getOpenShift() || openShift({ openedBy: 'Auto (Order)', openingFloat: 0 });
+    const paymentAccountId = payload.paymentAccountId ?? getDefaultAccount()?.id ?? null;
 
     const orderInfo = insertOrder.run({
       shiftId: shift.id,
@@ -73,11 +104,22 @@ function createOrder(payload) {
       taxAmount,
       deliveryCharge,
       total,
+      discountType: orderDiscType,
+      discountValue: orderDiscVal,
+      discountAmount: orderDiscountAmount,
+      paymentAccountId,
     });
 
     const orderId = orderInfo.lastInsertRowid;
+    const processedLines = [];
 
     for (const line of payload.lines) {
+      const lineTotal = +(line.quantity * line.unitPrice).toFixed(2);
+      const lineDiscType = line.discountType || null;
+      const lineDiscVal = +(line.discountValue || 0);
+      let lineDiscAmt = 0;
+      if (lineDiscType === 'flat') lineDiscAmt = +Math.min(lineDiscVal, lineTotal).toFixed(2);
+      else if (lineDiscType === 'percent') lineDiscAmt = +(lineTotal * Math.min(lineDiscVal, 100) / 100).toFixed(2);
       insertLine.run({
         orderId,
         itemId: line.itemId,
@@ -85,9 +127,36 @@ function createOrder(payload) {
         itemNameUrdu: line.nameUrdu && String(line.nameUrdu).trim() ? String(line.nameUrdu).trim() : null,
         quantity: line.quantity,
         unitPrice: line.unitPrice,
-        totalPrice: +(line.quantity * line.unitPrice).toFixed(2),
+        totalPrice: lineTotal,
+        discountType: lineDiscType,
+        discountValue: lineDiscVal,
+        discountAmount: lineDiscAmt,
+      });
+      processedLines.push({ ...line, discountAmount: lineDiscAmt });
+    }
+
+    deductInventoryForOrder(orderId, processedLines);
+
+    if (paymentAccountId && total > 0) {
+      applyAccountTransaction({
+        accountId: paymentAccountId,
+        txnType: 'sale',
+        amount: total,
+        direction: 'in',
+        refType: 'order',
+        refId: orderId,
+        description: `Order #${orderId} (${payload.orderType})`,
+        idempotencyKey: `order:${orderId}`,
       });
     }
+
+    logAudit({
+      action: 'ORDER_CREATED',
+      entityType: 'order',
+      entityId: orderId,
+      summary: `Order #${orderId} (${payload.orderType}) — Rs. ${total}`,
+      details: { total, subtotal, discountAmount: orderDiscountAmount, paymentAccountId },
+    });
 
     return orderId;
   });
@@ -101,7 +170,13 @@ function getOrderWithItems(orderId) {
   const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
   if (!order) return null;
   const items = db
-    .prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id')
+    .prepare(
+      `SELECT oi.*, mi.category AS item_category
+       FROM order_items oi
+       LEFT JOIN items mi ON mi.id = oi.item_id
+       WHERE oi.order_id = ?
+       ORDER BY oi.id`
+    )
     .all(orderId);
   return { ...order, items };
 }
@@ -208,10 +283,35 @@ function listOrdersByCustomer(customerId, { page = 1, pageSize = 10 } = {}) {
 
 function voidOrder(orderId) {
   const db = getDb();
-  const info = db
-    .prepare(`UPDATE orders SET status = 'VOID' WHERE id = ? AND status != 'VOID'`)
-    .run(orderId);
-  if (info.changes === 0) throw new Error(`Order #${orderId} not found or already void.`);
+  const run = db.transaction(() => {
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+    if (!order || order.status === 'VOID') {
+      throw new Error(`Order #${orderId} not found or already void.`);
+    }
+    db.prepare(`UPDATE orders SET status = 'VOID' WHERE id = ?`).run(orderId);
+    const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
+    reverseInventoryForVoidOrder(orderId, orderItems);
+    if (order.payment_account_id && order.total > 0) {
+      applyAccountTransaction({
+        accountId: order.payment_account_id,
+        txnType: 'sale_void',
+        amount: order.total,
+        direction: 'out',
+        refType: 'order',
+        refId: orderId,
+        description: `Void Order #${orderId}`,
+        idempotencyKey: `order_void:${orderId}`,
+      });
+    }
+    logAudit({
+      action: 'ORDER_VOIDED',
+      entityType: 'order',
+      entityId: orderId,
+      summary: `Voided Order #${orderId} (Rs. ${order.total})`,
+      details: { total: order.total, paymentAccountId: order.payment_account_id },
+    });
+  });
+  run();
   return getOrderWithItems(orderId);
 }
 

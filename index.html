@@ -5,6 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- Offline-first: no external CDN links anywhere in this file on purpose. -->
     <title>Restaurant POS</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('pos.uiPrefs.v1');
+          var prefs = raw ? JSON.parse(raw) : {};
+          var theme = prefs.themeMode || 'dark';
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          if (prefs.accentIntensity) root.dataset.accentIntensity = prefs.accentIntensity;
+          if (prefs.accentShade) root.dataset.accentShade = prefs.accentShade;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body class="antialiased font-sans text-ink bg-surface">

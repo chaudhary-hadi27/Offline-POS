@@ -94,14 +94,6 @@ let loopRunning = false;
 /** Set true to make the current loop exit at its next check point. */
 let stopRequested = false;
 
-/**
- * Licence guard, set once by main.js. A campaign takes hours (6-15 minute waits between groups),
- * so a licence can expire in the middle of one. The IPC gate only stops NEW commands; this makes the
- * running loop itself stop at its next check point. The campaign is saved as "stopped" and can be
- * resumed once the licence is renewed.
- */
-let licenseLockedFn = null;
-
 /** Where the sending speed comes from (Settings > WhatsApp). Set by main.js; must return the RAW saved
  *  settings object - it is resolved and clamped by timing.js before every wait. */
 let timingProvider = null;
@@ -115,21 +107,7 @@ function currentTiming() {
     return timingRules.resolveTiming({}); // anything odd -> the safe defaults
   }
 }
-function setLicenseGuard(fn) {
-  licenseLockedFn = typeof fn === 'function' ? fn : null;
-}
 function shouldStop() {
-  if (stopRequested) return true;
-  let locked = false;
-  try {
-    locked = !!(licenseLockedFn && licenseLockedFn());
-  } catch {
-    locked = false; // a broken guard must never silently kill a campaign
-  }
-  if (locked) {
-    stopRequested = true;
-    logEvent('Campaign paused: the POS license is not active. Renew it, then resume the campaign.');
-  }
   return stopRequested;
 }
 
@@ -745,7 +723,6 @@ function resolveUncertain(action) {
 module.exports = {
   resolveUncertain,
   setTimingProvider,
-  setLicenseGuard,
   setEventSink,
   initClient,
   getStatus,

@@ -8,6 +8,8 @@ import { confirmAction } from '../shell/confirmDialog.js';
 import { resizeImageToThumbnail } from './shared/imageResize.js';
 import { hydrateItemImages, invalidateItemImage } from './shared/imageCache.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
+import { renderCategorySidebar } from '../shell/categorySidebar.js';
+import { openExcelImportModal, cleanNumber } from './shared/excelImport.js';
 
 function money(n) {
   return `Rs. ${Number(n).toFixed(2)}`;
@@ -83,26 +85,31 @@ export function renderMenuSetup() {
           <span id="auto-detect-badge" class="pointer-events-none hidden absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white"></span>
         </div>
         <input type="file" id="gallery-folder-input" webkitdirectory multiple accept="image/png,image/jpeg" class="hidden" />
+        <button type="button" id="import-menu-btn"
+          class="ripple-host rounded-xl border border-border bg-surface-raised px-3.5 py-2.5 text-sm font-semibold text-ink-secondary hover:border-accent hover:text-accent">
+          Import Excel
+        </button>
         <button type="button" id="add-item-btn"
-          class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-white shadow-card transition-colors hover:bg-accent-hover">
+          class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-accent-ink shadow-card transition-colors hover:bg-accent-hover">
           <span class="h-4 w-4">+</span> Add Item
         </button>
       </div>
     </header>
 
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-3 md:px-12">
-      <div id="category-tabs" class="flex flex-wrap gap-2"></div>
-      <div class="flex items-center gap-2">
-        <button type="button" id="manage-categories-btn" title="Manage Categories"
-          class="ripple-host flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-accent/40 hover:text-ink">
-          <span class="h-3.5 w-3.5">${iconMarkup('settings')}</span> Manage Categories
-        </button>
-        <div class="w-56">${searchBarHtml({ placeholder: 'Search items or SKU', id: 'menu-search' })}</div>
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside id="category-tabs"></aside>
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-3">
+          <button type="button" id="manage-categories-btn" title="Manage Categories"
+            class="ripple-host flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-accent/40 hover:text-ink">
+            <span class="h-3.5 w-3.5">${iconMarkup('settings')}</span> Manage Categories
+          </button>
+          <div class="w-56">${searchBarHtml({ placeholder: 'Search items or SKU', id: 'menu-search' })}</div>
+        </div>
+        <div class="flex-1 overflow-y-auto px-8 py-6">
+          <div id="items-table" class="overflow-hidden rounded-2xl border border-border transition-opacity duration-150"></div>
+        </div>
       </div>
-    </div>
-
-    <div class="flex-1 overflow-y-auto px-8 py-6 md:px-12">
-      <div id="items-table" class="overflow-hidden rounded-2xl border border-border transition-opacity duration-150"></div>
     </div>
 
     <!-- Slide-over panel: add / edit item -->
@@ -1766,6 +1773,36 @@ export function renderMenuSetup() {
   }
 
   addBtn.addEventListener('click', () => openPanel(null));
+  root.querySelector('#import-menu-btn')?.addEventListener('click', () => {
+    openExcelImportModal({
+      title: 'Import Menu Items from Excel / CSV',
+      templateFilename: 'menu-import-template',
+      fields: [
+        { key: 'name', label: 'Item Name', required: true, aliases: ['name', 'product', 'dish', 'title'], sample: 'Zinger Burger' },
+        { key: 'category', label: 'Category', required: true, aliases: ['group', 'section'], sample: 'Burgers' },
+        { key: 'price', label: 'Price (PKR)', required: true, aliases: ['rate', 'selling price', 'amount'], sample: 450 },
+        { key: 'nameUrdu', label: 'Urdu Name (Optional)', aliases: ['urdu', 'name urdu'], sample: '' },
+        { key: 'description', label: 'Description (Optional)', aliases: ['details', 'notes'], sample: 'Crispy chicken fillet' },
+      ],
+      validateRow: (r) => {
+        if (!String(r.name || '').trim()) return 'Missing Item Name';
+        if (!String(r.category || '').trim()) return 'Missing Category';
+        if (cleanNumber(r.price, -1) < 0) return 'Invalid Price';
+        return null;
+      },
+      onImportRow: async (r) => {
+        await posApi.items.create({
+          name: String(r.name).trim(),
+          category: String(r.category).trim(),
+          price: cleanNumber(r.price, 0),
+          nameUrdu: r.nameUrdu ? String(r.nameUrdu).trim() : null,
+          description: r.description ? String(r.description).trim() : null,
+          isAvailable: true,
+        });
+      },
+      onDone: load,
+    });
+  });
   manageCategoriesBtn.addEventListener('click', () => openManageCategoriesModal());
   autoDetectBtn.addEventListener('click', () => openAutoDetectChooser());
   galleryFolderInput.addEventListener('change', async () => {
@@ -1840,29 +1877,23 @@ export function renderMenuSetup() {
   });
 
   function renderTabs() {
-    const tabs = ['All', ...categories];
-    tabsEl.innerHTML = tabs
-      .map(
-        (cat) => `
-        <button type="button" data-category="${cat}"
-          class="tab-btn ripple-host rounded-full border px-3.5 py-1.5 text-sm transition-colors
-                 ${
-                   cat === activeCategory
-                     ? 'border-accent bg-accent/10 text-accent'
-                     : 'border-border text-ink-secondary hover:border-accent/30'
-                 }">
-          ${cat}
-        </button>`
-      )
-      .join('');
-    tabsEl.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeCategory = btn.dataset.category;
+    const counts = {};
+    for (const item of items) counts[item.category] = (counts[item.category] || 0) + 1;
+
+    renderCategorySidebar(tabsEl, {
+      title: 'Categories',
+      headerIcon: 'utensils',
+      items: [
+        { key: 'All', label: 'All Items', count: items.length },
+        ...categories.map((c) => ({ key: c, label: c, count: counts[c] || 0 })),
+      ],
+      activeKey: activeCategory,
+      onSelect: (cat) => {
+        activeCategory = cat;
         renderTabs();
         smoothUpdate(tableEl, renderTable);
-      });
+      },
     });
-    attachRippleAll(tabsEl, '.tab-btn');
   }
 
   function renderTable() {

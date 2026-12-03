@@ -124,9 +124,11 @@ async function buildReceiptHtmlForOrder(orderId) {
   return buildReceiptHtml(order, { ...settings, receipt_width_mm: widthMm });
 }
 
-async function printReceipt(orderId) {
+async function printReceipt(orderId, opts = {}) {
   const { order, settings } = getOrderAndSettings(orderId);
   const deviceName = (settings.printer_port || '').trim();
+  const rawCopies = opts && opts.copies != null ? opts.copies : settings.default_print_copies;
+  const copiesCount = Math.max(1, Math.min(10, Math.round(Number(rawCopies) || 1)));
   // Auto-detected from the printer's own driver config whenever possible
   // - see printerCapabilities.js for why this replaced trusting a
   // hand-typed Settings field. The resolved value is fed back into the
@@ -150,6 +152,7 @@ async function printReceipt(orderId) {
     const printOptions = {
       silent: Boolean(deviceName),
       printBackground: true,
+      copies: copiesCount,
       margins: { marginType: 'none' },
       // Without this, Chromium falls back to a default (Letter/A4-ish)
       // physical page for the print job while our CSS still lays the
@@ -166,7 +169,7 @@ async function printReceipt(orderId) {
 
     const result = await new Promise((resolve, reject) => {
       printWindow.webContents.print(printOptions, (success, failureReason) => {
-        if (success) resolve({ printed: true, deviceName: deviceName || '(default printer)' });
+        if (success) resolve({ printed: true, deviceName: deviceName || '(default printer)', copies: copiesCount });
         else reject(new Error(failureReason || 'Print job failed or was cancelled.'));
       });
     });

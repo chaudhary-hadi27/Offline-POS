@@ -5,22 +5,16 @@ import { createCommandPalette, HIDDEN_RECORDS_MODULE_ID } from './commandPalette
 import { createShortcutBar, createShortcutSheet } from './shortcutBar.js';
 import { createGatekeeper } from './gatekeeper.js';
 import { createHiddenRecordsModal } from './hiddenRecords.js';
+import { createVoiceAssistantModal } from './voiceAssistantModal.js';
 import { shellStore } from './state.js';
 import { posApi } from './posApi.js';
 import { toaster } from './toast.js';
-import { refreshLicense, isLocked, createLicenseBanner } from './license.js';
 import { createCampaignBanner } from './campaignBanner.js';
 import { createTopBar } from './topBar.js';
+import { applyCssVars } from './uiPrefs.js';
 
-async function applyPersistedTheme() {
-  try {
-    const settings = await posApi.settings.getAll();
-    if (settings?.theme_mode === 'dark') {
-      document.documentElement.dataset.theme = 'dark';
-    }
-  } catch (err) {
-    console.error('[app] failed to load theme setting', err);
-  }
+function applyPersistedTheme() {
+  applyCssVars();
 }
 
 export function mountApp(root) {
@@ -30,6 +24,8 @@ export function mountApp(root) {
   const sheet = createShortcutSheet();
   const gatekeeper = createGatekeeper();
   const hiddenRecords = createHiddenRecordsModal();
+  const voiceAssistant = createVoiceAssistantModal();
+  document.body.appendChild(voiceAssistant.el);
 
   // "hide" in the palette never reaches router.navigate() - it's not
   // a route and never appears on the dashboard/dock (see
@@ -40,10 +36,6 @@ export function mountApp(root) {
   const palette = createCommandPalette({
     onNavigate: async (id) => {
       if (id === HIDDEN_RECORDS_MODULE_ID) {
-        if (isLocked()) {
-          toaster.error('The POS is locked. Enter your license key in Settings > License.');
-          return;
-        }
         const granted = await gatekeeper.requireAccess();
         if (granted) hiddenRecords.open();
         return;
@@ -55,16 +47,13 @@ export function mountApp(root) {
   const router = createRouter({
     onRequestPalette: () => palette.open(),
     requireAccess: gatekeeper.requireAccess,
-    isLocked,
   });
-  const licenseBanner = createLicenseBanner({ onOpen: () => router.navigate('settings') });
   const campaignBanner = createCampaignBanner({ onOpen: () => router.navigate('whatsapp-deals') });
   const shortcutBar = createShortcutBar({
     onRequestOpen: () => sheet.open(shellStore.get().route),
   });
 
-  shell.appendChild(createTopBar().el);
-  shell.appendChild(licenseBanner.el);
+  shell.appendChild(createTopBar({ onNavigate: (id) => router.navigate(id), onVoice: () => voiceAssistant.open() }).el);
   shell.appendChild(campaignBanner.el);
   shell.appendChild(router.el);
   shell.appendChild(shortcutBar.el);
@@ -113,35 +102,56 @@ export function mountApp(root) {
       } else if (hiddenRecords.isOpen()) {
         hiddenRecords.close();
         event.stopImmediatePropagation();
+      } else if (voiceAssistant.isOpen()) {
+        voiceAssistant.close();
+        event.stopImmediatePropagation();
       }
     }
   });
 
   applyPersistedTheme();
   watchBackupHealth();
-  watchLicense(() => router.navigate('settings'));
-}
+  campaignBanner.check();
 
-/**
- * Reads the license at start-up (and every 5 minutes), sends a locked POS
- * straight to Settings > License, and warns once when a license is about to
- * run out. Enforcement itself lives in the main process.
- */
-function watchLicense(openSettings) {
-  let warnedExpiry = false;
-  let wasLocked = false;
-  const check = async () => {
-    const s = await refreshLicense();
-    if (!s) return;
-    if (s.locked && !wasLocked) openSettings();
-    wasLocked = s.locked;
-    if (s.expiringSoon && !warnedExpiry) {
-      warnedExpiry = true;
-      toaster.error(s.message, { duration: 12000 });
+  // Select whole numeric value on focus so typing replaces "0" cleanly instead of prepending.
+  document.addEventListener('focusin', (e) => {
+    const el = e.target;
+    if (el && el.tagName === 'INPUT' && (el.type === 'number' || el.dataset.selectAll !== undefined)) {
+      requestAnimationFrame(() => {
+        try {
+          el.select();
+        } catch {
+          // ignore non-selectable input types
+        }
+      });
     }
+  });
+
+  // Fast global page-switching shortcuts (Alt+1..6, Alt+H for Dashboard)
+  const PAGE_KEYS = {
+    '1': 'new-order',
+    '2': 'order-history',
+    '3': 'menu-setup',
+    '4': 'admin-hub',
+    '5': 'settings',
+    'h': 'dashboard',
+    'H': 'dashboard',
   };
-  check();
-  setInterval(check, 5 * 60 * 1000);
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && PAGE_KEYS[e.key]) {
+      e.preventDefault();
+      router.navigate(PAGE_KEYS[e.key]);
+    }
+  });
+
+  // Alt+V opens the Global AI Voice Assistant
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      if (voiceAssistant.isOpen()) voiceAssistant.close();
+      else voiceAssistant.open();
+    }
+  });
 }
 
 /**

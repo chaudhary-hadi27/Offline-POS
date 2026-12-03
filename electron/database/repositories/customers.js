@@ -217,6 +217,13 @@ function listCustomers({ search = null, cursor = null, limit = 30, filter = 'all
   } else if (filter === 'regular') {
     sql += ' HAVING order_count >= @regularMin';
     params.regularMin = REGULAR_MIN_ORDERS;
+  } else if (filter === 'non_regular') {
+    sql += ' HAVING order_count < @regularMin AND total_spent < @highSpenderMin';
+    params.regularMin = REGULAR_MIN_ORDERS;
+    params.highSpenderMin = HIGH_SPENDER_MIN_TOTAL;
+  } else if (filter === 'declining_regular') {
+    sql += " HAVING order_count >= @regularMin AND (last_order_at IS NULL OR last_order_at < datetime('now', '-14 days'))";
+    params.regularMin = REGULAR_MIN_ORDERS;
   } else if (filter === 'high_spender') {
     sql += ' HAVING total_spent >= @highSpenderMin';
     params.highSpenderMin = HIGH_SPENDER_MIN_TOTAL;

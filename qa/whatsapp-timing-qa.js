@@ -100,7 +100,7 @@ const on = (o = {}) => ({ [K.custom]: '1', [K.contactMin]: '8', [K.contactMax]: 
   // ---- main.js wiring (source-level)
   const main = fs.readFileSync(path.join(ROOT, 'electron/main.js'), 'utf8');
   ok('main.js hands the sender the raw saved settings, read fresh every time (no double-resolving)', /setTimingProvider\(\(\) => settingsRepo\.getAllSettings\(\)\)/.test(main));
-  ok('main.js validates timing saves and requires Premium for them', /touchesTimingKeys\(entries\)/.test(main) && /validateTimingEntries\(entries, settingsRepo\.getAllSettings\(\)\)/.test(main) && /hasTier\('premium'\)/.test(main));
+  ok('main.js validates timing saves', /touchesTimingKeys\(entries\)/.test(main) && /validateTimingEntries\(entries, settingsRepo\.getAllSettings\(\)\)/.test(main));
 
   // ---- the real campaign loop honours the setting
   const Module = require('module');

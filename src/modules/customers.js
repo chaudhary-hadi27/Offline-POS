@@ -7,6 +7,9 @@ import { toaster } from '../shell/toast.js';
 import { confirmAction } from '../shell/confirmDialog.js';
 import { renderBarChart, renderHorizontalBars } from './shared/miniChart.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
+import { renderCategorySidebar } from '../shell/categorySidebar.js';
+import { openExcelImportModal } from './shared/excelImport.js';
+import { formatPkr } from './shared/pkrFormat.js';
 
 // Mirrors the thresholds in electron/database/repositories/customers.js -
 // used here only to badge rows in the list, the actual filtering happens
@@ -29,11 +32,12 @@ function normalizePhone(raw) {
 const FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'regular', label: 'Regular' },
+  { key: 'non_regular', label: 'Non Regulars' },
   { key: 'high_spender', label: 'High Spender' },
 ];
 
 function money(n) {
-  return `Rs. ${Number(n).toFixed(2)}`;
+  return formatPkr(n);
 }
 
 function formatTime(sqliteUtc) {
@@ -186,21 +190,27 @@ export function renderCustomers() {
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <div class="w-56">${searchBarHtml({ placeholder: 'Search by name or phone', id: 'customer-search', value: searchTerm })}</div>
+          <button type="button" id="send-all-customers-btn"
+            class="ripple-host rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-sm font-bold text-emerald-400 hover:bg-emerald-500/20">
+            Send All (WhatsApp)
+          </button>
+          <button type="button" id="import-customers-btn"
+            class="ripple-host rounded-xl border border-border bg-surface-raised px-3.5 py-2.5 text-sm font-semibold text-ink-secondary hover:border-accent hover:text-accent">
+            Import Excel
+          </button>
           <button type="button" id="add-customer-btn"
-            class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-white shadow-card transition-colors hover:bg-accent-hover">
+            class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-accent-ink shadow-card transition-colors hover:bg-accent-hover">
             + Add Customer
           </button>
         </div>
       </header>
 
-      <div class="flex flex-wrap items-center gap-2 border-b border-border px-8 py-3 md:px-12">
-        <span class="flex h-4 w-4 flex-shrink-0 text-ink-muted">${iconMarkup('filter')}</span>
-        <div id="filter-chips" class="flex flex-wrap items-center gap-2"></div>
-      </div>
-
-      <div class="flex-1 overflow-y-auto px-8 py-6 md:px-12">
-        <div id="customer-list" class="flex flex-col gap-2.5"></div>
-        <div id="pagination-controls" class="mt-4 flex justify-center"></div>
+      <div class="flex min-h-0 flex-1 overflow-hidden">
+        <aside id="filter-chips"></aside>
+        <div class="flex-1 overflow-y-auto px-8 py-6 md:px-12">
+          <div id="customer-list" class="flex flex-col gap-2.5"></div>
+          <div id="pagination-controls" class="mt-4 flex justify-center"></div>
+        </div>
       </div>
     `;
 
@@ -212,22 +222,17 @@ export function renderCustomers() {
     attachRipple(addBtn);
 
     function renderChips() {
-      chipsEl.innerHTML = FILTERS.map(
-        (f) => `
-        <button type="button" data-filter="${f.key}"
-          class="filter-chip ripple-host rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors
-                 ${activeFilter === f.key ? 'border-accent bg-accent text-white' : 'border-border text-ink-secondary hover:border-accent/30 hover:text-accent'}">
-          ${f.label}
-        </button>`
-      ).join('');
-      chipsEl.querySelectorAll('.filter-chip').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          activeFilter = btn.dataset.filter;
+      renderCategorySidebar(chipsEl, {
+        title: 'Customers',
+        headerIcon: 'users',
+        items: FILTERS.map((f) => ({ key: f.key, label: f.label })),
+        activeKey: activeFilter,
+        onSelect: (key) => {
+          activeFilter = key;
           renderChips();
           loadList();
-        });
+        },
       });
-      attachRippleAll(chipsEl, '.filter-chip');
     }
     renderChips();
 
@@ -247,8 +252,8 @@ export function renderCustomers() {
         );
       }
       return `
-        <button type="button" data-customer-row="${customer.id}"
-          class="customer-row ripple-host flex w-full items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-4 text-left transition-colors hover:border-accent/30 hover:bg-surface-raised">
+        <div role="button" tabindex="0" data-customer-row="${customer.id}"
+          class="customer-row ripple-host flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-4 text-left transition-colors hover:border-accent/30 hover:bg-surface-raised">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <p class="font-medium text-ink">${customer.name}</p>
@@ -256,17 +261,37 @@ export function renderCustomers() {
             </div>
             <p class="text-sm text-ink-secondary">${customer.phone}</p>
           </div>
-          <div class="flex flex-shrink-0 items-center gap-4">
+          <div class="flex flex-shrink-0 items-center gap-3">
             <div class="text-right">
               <p class="font-nums text-sm font-medium text-ink">${money(customer.total_spent || 0)}</p>
               <p class="text-xs text-ink-muted">${customer.order_count || 0} orders</p>
             </div>
+            <button type="button" data-send-cust="${customer.id}" title="Send WhatsApp message to ${customer.name}"
+              class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-bold text-emerald-400 hover:bg-emerald-500/20">
+              Send Message
+            </button>
             <span class="h-4 w-4 text-ink-muted">${iconMarkup('chevronRight')}</span>
           </div>
-        </button>`;
+        </div>`;
+    }
+
+    function syncSendAllLabel() {
+      const btn = viewHost.querySelector('#send-all-customers-btn');
+      if (!btn) return;
+      const n = listRows.length;
+      const prefix =
+        activeFilter === 'non_regular'
+          ? 'Send Non-Regular'
+          : activeFilter === 'regular'
+            ? 'Send Regular'
+            : activeFilter === 'high_spender'
+              ? 'Send VIP'
+              : 'Send All';
+      btn.textContent = `${prefix} (${n})`;
     }
 
     function renderList(append = false) {
+      syncSendAllLabel();
       if (listRows.length === 0) {
         listEl.innerHTML = `
           <div class="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border bg-surface-raised px-6 py-16 text-center">
@@ -282,7 +307,17 @@ export function renderCustomers() {
       else listEl.innerHTML = html;
 
       listEl.querySelectorAll('[data-customer-row]').forEach((btn) => {
-        btn.addEventListener('click', () => showDetail(Number(btn.dataset.customerRow)));
+        btn.addEventListener('click', (e) => {
+          if (e.target.closest('[data-send-cust]')) return;
+          showDetail(Number(btn.dataset.customerRow));
+        });
+      });
+      listEl.querySelectorAll('[data-send-cust]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cust = listRows.find((c) => Number(c.id) === Number(btn.dataset.sendCust));
+          if (cust) openSendMessageModal([cust]);
+        });
       });
       attachRippleAll(listEl, '[data-customer-row]');
 
@@ -329,6 +364,97 @@ export function renderCustomers() {
     wireSearchBar(viewHost, (value) => {
       searchTerm = value;
       loadList();
+    });
+
+    viewHost.querySelector('#send-all-customers-btn')?.addEventListener('click', () => {
+      if (listRows.length === 0) {
+        toaster.error('No customers in the current list to message.');
+        return;
+      }
+      openSendMessageModal(listRows);
+    });
+
+    function openSendMessageModal(targets) {
+      const overlay = document.createElement('div');
+      overlay.className = 'fixed inset-0 z-50 flex items-center justify-center p-4';
+      const defaultMsg =
+        activeFilter === 'non_regular'
+          ? 'Assalam-o-Alaikum {name}! Visit us again soon — we have fresh specials waiting for you!'
+          : 'Assalam-o-Alaikum {name}! Here is a special deal for you from our restaurant.';
+      overlay.innerHTML = `
+        <div class="scrim fixed inset-0 bg-black/60 backdrop-blur-md"></div>
+        <form class="modal-pop relative z-10 w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-modal">
+          <div class="mb-3 flex items-center justify-between">
+            <div>
+              <h3 class="font-display text-base font-bold text-ink">Send WhatsApp Message (${targets.length})</h3>
+              <p class="text-xs text-ink-secondary">${targets.length === 1 ? `To: ${targets[0].name} (${targets[0].phone})` : `Sending to all ${targets.length} listed customers`}</p>
+            </div>
+            <button type="button" class="close-btn rounded-lg p-1 text-ink-muted hover:text-ink"><span class="block h-4 w-4">${iconMarkup('close')}</span></button>
+          </div>
+          <div class="mb-2 flex items-center justify-between">
+            <span class="text-xs font-semibold text-ink-secondary">Custom Message</span>
+            <button type="button" id="ins-name-tag" class="rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-bold text-accent hover:bg-accent/20">+ Insert {name}</button>
+          </div>
+          <textarea name="message" rows="4" required class="w-full rounded-xl border border-border bg-surface-raised p-3 text-sm text-ink focus:border-accent focus:outline-none">${defaultMsg}</textarea>
+          <p class="mt-1.5 text-[11px] text-ink-muted">Har customer ke message mein <code>{name}</code> automatically unke naam se replace ho jayega.</p>
+          <div class="mt-4 flex justify-end gap-2">
+            <button type="button" class="close-btn rounded-xl border border-border px-4 py-2 text-xs font-semibold text-ink-secondary">Cancel</button>
+            <button type="submit" class="ripple-host rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700">Send via WhatsApp</button>
+          </div>
+        </form>`;
+      document.body.appendChild(overlay);
+      const close = () => overlay.remove();
+      overlay.querySelector('.scrim').addEventListener('click', close);
+      overlay.querySelectorAll('.close-btn').forEach((b) => b.addEventListener('click', close));
+      const ta = overlay.querySelector('textarea[name="message"]');
+      overlay.querySelector('#ins-name-tag').addEventListener('click', () => {
+        const pos = ta.selectionStart ?? ta.value.length;
+        ta.value = ta.value.slice(0, pos) + '{name}' + ta.value.slice(pos);
+        ta.focus();
+      });
+      overlay.querySelector('form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msg = ta.value.trim();
+        if (!msg) return;
+        try {
+          await posApi.whatsapp.startCampaign({
+            contacts: targets.map((c) => ({ id: c.id, name: c.name, phone: c.phone })),
+            messageTemplate: msg,
+          });
+          toaster.success(`WhatsApp campaign started for ${targets.length} customer(s).`);
+          close();
+        } catch (err) {
+          toaster.error(err.message);
+        }
+      });
+    }
+
+    viewHost.querySelector('#import-customers-btn')?.addEventListener('click', () => {
+      openExcelImportModal({
+        title: 'Import Customers from Excel / CSV',
+        templateFilename: 'customers-import-template',
+        fields: [
+          { key: 'name', label: 'Customer Name', required: true, aliases: ['name', 'full name', 'customer'], sample: 'Ali Khan' },
+          { key: 'phone', label: 'Phone Number', required: true, aliases: ['phone', 'mobile', 'cell', 'contact', 'whatsapp'], sample: '03001234567' },
+          { key: 'address', label: 'Address (Optional)', aliases: ['address', 'location', 'street', 'delivery address'], sample: 'House 12, Block B, Gulberg' },
+        ],
+        validateRow: (r) => {
+          if (!String(r.name || '').trim()) return 'Missing Name';
+          if (!String(r.phone || '').trim()) return 'Missing Phone';
+          return null;
+        },
+        onImportRow: async (r) => {
+          await posApi.customers.upsert({
+            name: String(r.name).trim(),
+            phone: String(r.phone).trim(),
+            address: r.address ? String(r.address).trim() : null,
+          });
+        },
+        onDone: async () => {
+          await loadList();
+          loadDuplicates();
+        },
+      });
     });
 
     loadList();

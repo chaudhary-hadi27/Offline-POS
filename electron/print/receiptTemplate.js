@@ -24,6 +24,25 @@ function escapeHtml(str) {
  * language is selected now.
  */
 const RECEIPT_LANGUAGES = ['urdu', 'english', 'both'];
+const RECEIPT_DESIGNS = ['classic', 'modern', 'compact'];
+const DEFAULT_RECEIPT_STYLE = {
+  receipt_design: 'classic',
+  receipt_header_size: 16,
+  receipt_body_size: 12,
+  receipt_total_size: 15,
+  receipt_line_spacing: 1.45,
+};
+
+function receiptDesign(settings) {
+  const v = String(settings?.receipt_design || '').toLowerCase();
+  return RECEIPT_DESIGNS.includes(v) ? v : 'classic';
+}
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
 function receiptLanguage(settings) {
   const v = String(settings?.receipt_language || '').toLowerCase();
   return RECEIPT_LANGUAGES.includes(v) ? v : 'urdu';
@@ -132,6 +151,9 @@ function estimateReceiptHeightMm(order, settings) {
   }
   mm += hrMm; // hr after items
   mm += 5 + 5 + 8; // subtotal + tax + grand total (larger font, top border, extra padding)
+  const itemDiscSum = order.items.reduce((s, it) => s + (Number(it.discount_amount) || 0), 0);
+  if (itemDiscSum > 0) mm += 5;
+  if (order.discount_amount) mm += 5;
   if (order.delivery_charge) mm += 5; // optional delivery charge row
   mm += hrMm; // hr
   mm += 6; // footer line
@@ -146,6 +168,20 @@ function buildReceiptHtml(order, settings) {
   const restaurantName = settings.restaurant_name || 'Restaurant';
   const footer = settings.receipt_footer || 'Thank you for visiting!';
   const isHeavyBill = order.items.length > HEAVY_BILL_ITEM_THRESHOLD;
+  const design = receiptDesign(settings);
+  const headerSize = clampNum(settings.receipt_header_size, 12, 24, DEFAULT_RECEIPT_STYLE.receipt_header_size);
+  const bodySize = clampNum(settings.receipt_body_size, 9, 16, DEFAULT_RECEIPT_STYLE.receipt_body_size);
+  const totalSize = clampNum(settings.receipt_total_size, 12, 22, DEFAULT_RECEIPT_STYLE.receipt_total_size);
+  const baseLineHeight = clampNum(settings.receipt_line_spacing, 1.1, 1.8, DEFAULT_RECEIPT_STYLE.receipt_line_spacing);
+  const effectiveLineHeight = isHeavyBill ? Math.max(1.15, +(baseLineHeight - 0.15).toFixed(2)) : baseLineHeight;
+  const isCompact = design === 'compact';
+  const isModern = design === 'modern';
+  const fontStack = isModern
+    ? "system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+    : "'Courier New', Courier, monospace";
+  const hrStyle = isModern ? '1px solid #222' : '1px dashed #000';
+  const rowGapPx = isCompact || isHeavyBill ? '1px' : '2px';
+  const blockGapPx = isCompact || isHeavyBill ? '5px' : '9px';
 
   // Header supports multiple lines (e.g. address on one line, phone
   // on the next) - each non-empty line prints as its own centered row
@@ -159,18 +195,37 @@ function buildReceiptHtml(order, settings) {
   // (see receiptLanguage() above). A row whose FIRST line is Urdu gets
   // the `urdu-first` class so its qty/amount line up with that taller line.
   const langMode = receiptLanguage(settings);
-  const lineRows = order.items
-    .map((item) => {
-      const hasUrdu = !!(item.item_name_urdu_snapshot && String(item.item_name_urdu_snapshot).trim());
-      const urduFirst = langMode === 'urdu' && hasUrdu;
-      return `
+  const groupByCat = String(settings.receipt_group_by_category || '0') === '1';
+
+  const renderItemRow = (item) => {
+    const hasUrdu = !!(item.item_name_urdu_snapshot && String(item.item_name_urdu_snapshot).trim());
+    const urduFirst = langMode === 'urdu' && hasUrdu;
+    const itemDisc = Number(item.discount_amount) || 0;
+    const netPrice = Math.max(0, (Number(item.total_price) || 0) - itemDisc);
+    return `
       <tr class="item${urduFirst ? ' urdu-first' : ''}">
         <td class="qty">${item.quantity}x</td>
-        <td class="name">${itemNameHtml(item, langMode)}</td>
-        <td class="amt">${money(item.total_price)}</td>
+        <td class="name">${itemNameHtml(item, langMode)}${itemDisc > 0 ? `<div style="font-size:10px;opacity:0.75;">Disc -${money(itemDisc)}</div>` : ''}</td>
+        <td class="amt">${money(netPrice)}</td>
       </tr>`;
-    })
-    .join('');
+  };
+
+  let lineRows = '';
+  if (groupByCat) {
+    const groups = new Map();
+    for (const item of order.items) {
+      const cat = (item.item_category || item.category || 'Other').trim() || 'Other';
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat).push(item);
+    }
+    for (const [cat, catItems] of groups.entries()) {
+      lineRows += `<tr class="cat-row"><td colspan="3"><div class="cat-heading">${escapeHtml(cat)}</div></td></tr>`;
+      lineRows += catItems.map(renderItemRow).join('');
+    }
+  } else {
+    lineRows = order.items.map(renderItemRow).join('');
+  }
+  const totalItemDiscount = order.items.reduce((s, it) => s + (Number(it.discount_amount) || 0), 0);
 
   const customerBlock =
     order.customer_name || order.customer_phone || order.customer_address
@@ -199,26 +254,26 @@ function buildReceiptHtml(order, settings) {
   @page { size: ${widthMm}mm auto; margin: 4mm; }
   * { box-sizing: border-box; }
   body {
-    font-family: 'Courier New', Courier, monospace;
-    font-size: 12px;
-    font-weight: 700;
-    line-height: ${isHeavyBill ? '1.3' : '1.45'};
+    font-family: ${fontStack};
+    font-size: ${bodySize}px;
+    font-weight: ${isModern ? '600' : '700'};
+    line-height: ${effectiveLineHeight};
     color: #000;
     width: ${Number(widthMm) - 8}mm;
     margin: 0 auto;
   }
   .center { text-align: center; }
   .bold { font-weight: 700; }
-  .name-title { font-size: 16px; letter-spacing: 0.5px; }
-  .hr { border-top: 1px dashed #000; margin: ${isHeavyBill ? '6px' : '9px'} 0; }
-  .hr-solid { border-top: 1.5px solid #000; margin: ${isHeavyBill ? '6px' : '9px'} 0; }
-  .section { margin: ${isHeavyBill ? '5px' : '8px'} 0; }
+  .name-title { font-size: ${headerSize}px; letter-spacing: 0.5px; }
+  .hr { border-top: ${hrStyle}; margin: ${blockGapPx} 0; }
+  .hr-solid { border-top: 1.5px solid #000; margin: ${blockGapPx} 0; }
+  .section { margin: ${isCompact || isHeavyBill ? '4px' : '8px'} 0; }
   .section > div { margin: 2px 0; }
-  .label { font-size: 10px; letter-spacing: 0.5px; color: #444; margin-bottom: 3px; }
+  .label { font-size: ${Math.max(9, bodySize - 2)}px; letter-spacing: 0.5px; color: #444; margin-bottom: 3px; }
   .meta-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .meta-row > span:last-child { text-align: right; white-space: nowrap; }
   table { width: 100%; border-collapse: collapse; }
-  td { padding: ${isHeavyBill ? '1px' : '2px'} 0; vertical-align: top; }
+  td { padding: ${rowGapPx} 0; vertical-align: top; }
   /* The items table has fixed column widths (qty | name | amount), so a
      long name can only wrap inside its own column - it can never push
      the amount column around, and every row lines up with the next. */
@@ -265,18 +320,29 @@ function buildReceiptHtml(order, settings) {
       : ''
   }
   .totals td { padding-top: 3px; }
+  .cat-heading {
+    font-size: ${Math.max(9, bodySize - 1)}px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    border-bottom: 1px solid #000;
+    padding-top: 6px;
+    padding-bottom: 1px;
+    margin-bottom: 2px;
+  }
   .totals td.label-cell { text-align: left; }
   .totals td.value { text-align: right; padding-right: 3mm; }
-  .grand { font-size: 15px; border-top: 1px solid #000; padding-top: 5px !important; }
-  .footer { margin-top: 10px; }
+  .grand { font-size: ${totalSize}px; border-top: ${isModern ? '2px solid #000' : '1px solid #000'}; padding-top: 5px !important; ${isModern ? 'background: #f3f3f3; padding-bottom: 4px;' : ''} }
+  .footer { margin-top: ${isCompact ? '6px' : '10px'}; }
   .order-type-badge {
     display: inline-block;
     border: 1px solid #000;
-    border-radius: 3px;
-    padding: 1px 6px;
-    font-size: 10px;
+    border-radius: ${isModern ? '999px' : '3px'};
+    padding: 1px 8px;
+    font-size: ${Math.max(9, bodySize - 2)}px;
     letter-spacing: 0.5px;
     margin-top: 3px;
+    ${isModern ? 'background: #000; color: #fff;' : ''}
   }
 </style>
 </head>
@@ -298,6 +364,16 @@ function buildReceiptHtml(order, settings) {
 
   <table class="totals">
     <tr><td class="label-cell">Subtotal</td><td class="value">${money(order.subtotal)}</td></tr>
+    ${
+      totalItemDiscount > 0
+        ? `<tr><td class="label-cell">Item Discounts</td><td class="value">-${money(totalItemDiscount)}</td></tr>`
+        : ''
+    }
+    ${
+      order.discount_amount
+        ? `<tr><td class="label-cell">Order Discount</td><td class="value">-${money(order.discount_amount)}</td></tr>`
+        : ''
+    }
     <tr><td class="label-cell">Tax (${order.tax_rate}%)</td><td class="value">${money(order.tax_amount)}</td></tr>
     ${
       order.delivery_charge
@@ -313,4 +389,13 @@ function buildReceiptHtml(order, settings) {
 </html>`;
 }
 
-module.exports = { buildReceiptHtml, money, formatDateTime, estimateReceiptHeightMm, receiptLanguage, RECEIPT_LANGUAGES };
+module.exports = {
+  buildReceiptHtml,
+  money,
+  formatDateTime,
+  estimateReceiptHeightMm,
+  receiptLanguage,
+  RECEIPT_LANGUAGES,
+  RECEIPT_DESIGNS,
+  DEFAULT_RECEIPT_STYLE,
+};

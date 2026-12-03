@@ -8,6 +8,7 @@ import { confirmAction } from '../shell/confirmDialog.js';
 import { printAndNotify } from './shared/printReceipt.js';
 import { getBusinessDayStart, formatLocal, businessRangeFromDates, businessDateKey } from '../shell/businessDay.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
+import { renderCategorySidebar } from '../shell/categorySidebar.js';
 
 function money(n) {
   return `Rs. ${Number(n).toFixed(2)}`;
@@ -45,7 +46,13 @@ function orderRow(order, { manageMode = false, selected = false } = {}) {
       </td>
       <td class="px-4 py-3 text-ink-secondary">${formatTime(order.created_at)}</td>
       <td class="px-4 py-3 text-ink-secondary">${order.customer_name || '—'}</td>
-      <td class="px-4 py-3 font-nums font-medium text-ink">${money(order.total)}</td>
+      <td class="px-4 py-3 font-nums font-medium text-ink">
+        <div>${money(order.total)}</div>
+        ${(() => {
+          const totalDisc = Math.max(0, +(Number(order.subtotal || 0) - (Number(order.total || 0) - Number(order.tax_amount || 0) - Number(order.delivery_charge || 0))).toFixed(2));
+          return totalDisc > 0 ? `<div class="text-[11px] font-normal text-accent">Disc -${money(totalDisc)}</div>` : '';
+        })()}
+      </td>
       <td class="px-4 py-3">${statusBadge(order.status)}</td>
       <td class="px-4 py-3 text-right">
         <button type="button" data-reprint="${order.id}"
@@ -140,7 +147,6 @@ export function renderOrderHistory({
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <div class="w-full max-w-[13rem] sm:w-52">${searchBarHtml({ placeholder: 'Order #, customer, phone', id: 'order-history-search' })}</div>
-        <div id="preset-chips" class="flex flex-wrap items-center gap-2"></div>
         ${
           allowHardDelete
             ? `<div class="relative">
@@ -183,24 +189,29 @@ export function renderOrderHistory({
         : ''
     }
 
-    <div id="range-controls" class="hidden flex-wrap items-end gap-3 border-b border-border px-4 py-4 sm:px-8 md:px-12">
-      <label class="flex flex-col gap-1 text-xs text-ink-secondary">
-        From
-        <input type="date" id="range-start" class="w-full rounded-lg border border-border px-3 py-2 text-sm sm:w-auto" />
-      </label>
-      <label class="flex flex-col gap-1 text-xs text-ink-secondary">
-        To
-        <input type="date" id="range-end" class="w-full rounded-lg border border-border px-3 py-2 text-sm sm:w-auto" />
-      </label>
-      <button type="button" id="range-search-btn"
-        class="ripple-host rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover">
-        Search
-      </button>
-    </div>
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside id="preset-chips"></aside>
+      <div class="flex flex-1 flex-col overflow-hidden">
+        <div id="range-controls" class="hidden flex-wrap items-end gap-3 border-b border-border px-4 py-4 sm:px-8 md:px-12">
+          <label class="flex flex-col gap-1 text-xs text-ink-secondary">
+            From
+            <input type="date" id="range-start" class="w-full rounded-lg border border-border px-3 py-2 text-sm sm:w-auto" />
+          </label>
+          <label class="flex flex-col gap-1 text-xs text-ink-secondary">
+            To
+            <input type="date" id="range-end" class="w-full rounded-lg border border-border px-3 py-2 text-sm sm:w-auto" />
+          </label>
+          <button type="button" id="range-search-btn"
+            class="ripple-host rounded-xl bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover">
+            Search
+          </button>
+        </div>
 
-    <div class="flex-1 overflow-y-auto px-4 py-6 sm:px-8 md:px-12">
-      <div id="orders-table" class="overflow-x-auto rounded-2xl border border-border"></div>
-      <div id="pagination-controls" class="mt-4 flex justify-center"></div>
+        <div class="flex-1 overflow-y-auto px-4 py-6 sm:px-8 md:px-12">
+          <div id="orders-table" class="overflow-x-auto rounded-2xl border border-border"></div>
+          <div id="pagination-controls" class="mt-4 flex justify-center"></div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -235,18 +246,13 @@ export function renderOrderHistory({
   }
 
   function renderChips() {
-    chipsEl.innerHTML = PRESETS.map(
-      (p) => `
-      <button type="button" data-preset="${p.key}"
-        class="preset-chip ripple-host rounded-xl border px-3.5 py-2 text-sm font-medium transition-colors
-               ${state.preset === p.key ? 'border-accent bg-accent text-white' : 'border-border text-ink-secondary hover:border-accent/30 hover:text-accent'}">
-        ${p.label}
-      </button>`
-    ).join('');
-    chipsEl.querySelectorAll('.preset-chip').forEach((btn) => {
-      btn.addEventListener('click', () => selectPreset(btn.dataset.preset));
+    renderCategorySidebar(chipsEl, {
+      title: 'Filters',
+      headerIcon: 'history',
+      items: PRESETS.map((p) => ({ key: p.key, label: p.label })),
+      activeKey: state.preset,
+      onSelect: (key) => selectPreset(key),
     });
-    attachRippleAll(chipsEl, '.preset-chip');
   }
 
   function wireReprintButtons() {

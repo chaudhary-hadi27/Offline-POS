@@ -6,6 +6,39 @@ import { attachRipple, attachRippleAll } from './ripple.js';
 import { toaster } from './toast.js';
 import { PATTERN_MIN_LENGTH, patternSvgMarkup, wirePatternEvents } from './patternLock.js';
 
+const GK_UNLOCK_KEY = 'pos.gk.unlockedUntil';
+
+export function getGatekeeperUnlockRemainingMs() {
+  try {
+    const until = Number(sessionStorage.getItem(GK_UNLOCK_KEY) || 0);
+    return Math.max(0, until - Date.now());
+  } catch {
+    return 0;
+  }
+}
+
+export function lockGatekeeperNow() {
+  try {
+    sessionStorage.removeItem(GK_UNLOCK_KEY);
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new CustomEvent('pos:gk-lock-changed'));
+}
+
+function setGatekeeperUnlockMinutes(mins) {
+  try {
+    if (mins > 0) {
+      sessionStorage.setItem(GK_UNLOCK_KEY, String(Date.now() + mins * 60000));
+    } else {
+      sessionStorage.removeItem(GK_UNLOCK_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new CustomEvent('pos:gk-lock-changed'));
+}
+
 export function createGatekeeper() {
   const overlay = document.createElement('div');
   overlay.className = 'fixed inset-0 z-50 hidden items-center justify-center';
@@ -28,12 +61,17 @@ export function createGatekeeper() {
   let mode = 'unlock'; // 'unlock' | 'forgot-question' | 'forgot-masterkey' | 'set-new-lock'
   let lockType = 'PIN';
   let pendingResolve = null;
+  let snoozeMinutes = 0;
 
   function isOpen() {
     return !overlay.classList.contains('hidden');
   }
 
   function grant() {
+    if (snoozeMinutes > 0) {
+      setGatekeeperUnlockMinutes(snoozeMinutes);
+      toaster.success(`Unlocked for ${snoozeMinutes >= 60 ? `${snoozeMinutes / 60}h` : `${snoozeMinutes}m`}.`);
+    }
     const resolve = pendingResolve;
     pendingResolve = null;
     close();
@@ -48,6 +86,10 @@ export function createGatekeeper() {
   }
 
   function close() {
+    if (overlay._pinKeyHandler) {
+      document.removeEventListener('keydown', overlay._pinKeyHandler);
+      overlay._pinKeyHandler = null;
+    }
     overlay.classList.add('hidden');
     overlay.classList.remove('flex');
   }
@@ -64,8 +106,15 @@ export function createGatekeeper() {
 
   // ---------------- Unlock view ----------------
   function renderUnlock() {
+    const durations = [
+      { m: 0, label: 'Once' },
+      { m: 15, label: '15m' },
+      { m: 30, label: '30m' },
+      { m: 60, label: '1h' },
+      { m: 120, label: '2h' },
+    ];
     bodyEl.innerHTML = `
-      <div class="mb-5 flex flex-col items-center text-center">
+      <div class="mb-4 flex flex-col items-center text-center">
         <span class="mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-accent/10 text-accent">
           <span class="h-6 w-6">${iconMarkup('lock')}</span>
         </span>
@@ -74,11 +123,35 @@ export function createGatekeeper() {
           ${lockType === 'PIN' ? 'Enter your PIN to continue' : lockType === 'PASSWORD' ? 'Enter your password to continue' : 'Draw your pattern to continue'}
         </p>
       </div>
+      <div class="mb-4 rounded-xl border border-border bg-surface-raised p-2">
+        <p class="mb-1.5 text-center text-[11px] font-semibold text-ink-muted">Keep unlocked for</p>
+        <div class="grid grid-cols-5 gap-1">
+          ${durations
+            .map(
+              (d) => `<button type="button" data-gk-snooze="${d.m}"
+                class="rounded-lg py-1 text-[11px] font-bold transition-colors ${
+                  snoozeMinutes === d.m ? 'bg-accent text-accent-ink' : 'text-ink-secondary hover:bg-surface hover:text-ink'
+                }">${d.label}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
       <div id="gk-unlock-input"></div>
       <button type="button" id="gk-forgot-link" class="mt-4 w-full text-center text-sm text-ink-muted hover:text-accent">
         Forgot your ${lockType === 'PATTERN' ? 'pattern' : lockType.toLowerCase()}?
       </button>
     `;
+    bodyEl.querySelectorAll('[data-gk-snooze]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        snoozeMinutes = Number(btn.dataset.gkSnooze) || 0;
+        bodyEl.querySelectorAll('[data-gk-snooze]').forEach((b) => {
+          const active = Number(b.dataset.gkSnooze) === snoozeMinutes;
+          b.className = `rounded-lg py-1 text-[11px] font-bold transition-colors ${
+            active ? 'bg-accent text-accent-ink' : 'text-ink-secondary hover:bg-surface hover:text-ink'
+          }`;
+        });
+      });
+    });
     bodyEl.querySelector('#gk-forgot-link').addEventListener('click', () => {
       posApi.security.getQuestion().then((q) => {
         mode = 'forgot-question';
@@ -118,19 +191,37 @@ export function createGatekeeper() {
         .join('');
     }
     redrawDots();
+    function pushPinKey(key) {
+      if (key === 'backspace') pinBuffer = pinBuffer.slice(0, -1);
+      else if (pinBuffer.length < 6) pinBuffer += key;
+      redrawDots();
+      if (pinBuffer.length >= 4) {
+        clearTimeout(container._submitTimer);
+        container._submitTimer = setTimeout(() => attemptUnlock(pinBuffer), 150);
+      }
+    }
+
     container.querySelectorAll('.numpad-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.key;
-        if (key === 'backspace') pinBuffer = pinBuffer.slice(0, -1);
-        else if (pinBuffer.length < 6) pinBuffer += key;
-        redrawDots();
-        if (pinBuffer.length >= 4) {
-          clearTimeout(container._submitTimer);
-          container._submitTimer = setTimeout(() => attemptUnlock(pinBuffer), 150);
-        }
-      });
+      btn.addEventListener('click', () => pushPinKey(btn.dataset.key));
     });
     attachRippleAll(container, '.numpad-btn');
+
+    if (overlay._pinKeyHandler) document.removeEventListener('keydown', overlay._pinKeyHandler);
+    overlay._pinKeyHandler = (e) => {
+      if (!isOpen() || mode !== 'unlock' || lockType !== 'PIN') return;
+      if (e.key >= '0' && e.key <= '9') {
+        e.preventDefault();
+        pushPinKey(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        pushPinKey('backspace');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(container._submitTimer);
+        if (pinBuffer.length > 0) attemptUnlock(pinBuffer);
+      }
+    };
+    document.addEventListener('keydown', overlay._pinKeyHandler);
   }
 
   function renderPasswordInput() {
@@ -395,9 +486,11 @@ export function createGatekeeper() {
   async function requireAccess() {
     const configured = await posApi.security.isConfigured();
     if (!configured) return true; // nothing set up yet - leave the area open until admin locks it
+    if (getGatekeeperUnlockRemainingMs() > 0) return true;
 
     lockType = (await posApi.security.getLockType()) || 'PIN';
     mode = 'unlock';
+    snoozeMinutes = 0;
 
     return new Promise((resolve) => {
       pendingResolve = resolve;

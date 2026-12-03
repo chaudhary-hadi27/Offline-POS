@@ -15,17 +15,27 @@ const { getDb } = require('../db');
 // belongs to the previous business day.
 const BUSINESS_DAY_SQL = `date(created_at, 'localtime', '-' || @dayStartMinutes || ' minutes')`;
 
+function normalizeSqliteDt(val) {
+  if (!val) return val;
+  return String(val).replace('T', ' ').replace(/\.\d+Z$/, '').replace(/Z$/, '').slice(0, 19);
+}
+
 function getSummary({ startDate, endDate, dayStartMinutes = 0 }) {
   const db = getDb();
-  const params = { startDate, endDate, dayStartMinutes: Number(dayStartMinutes) || 0 };
+  const params = {
+    startDate: normalizeSqliteDt(startDate),
+    endDate: normalizeSqliteDt(endDate),
+    dayStartMinutes: Number(dayStartMinutes) || 0,
+  };
 
   const totals = db
     .prepare(
       `SELECT
-         COALESCE(SUM(total), 0)     AS total_sales,
-         COALESCE(SUM(tax_amount), 0) AS total_tax,
-         COALESCE(SUM(subtotal), 0)   AS net_sales,
-         COUNT(*)                     AS order_count
+         COALESCE(SUM(total), 0)                                      AS total_sales,
+         COALESCE(SUM(tax_amount), 0)                                 AS total_tax,
+         COALESCE(SUM(total - tax_amount - delivery_charge), 0)       AS net_sales,
+         COALESCE(SUM(subtotal - (total - tax_amount - delivery_charge)), 0) AS total_discount,
+         COUNT(*)                                                     AS order_count
        FROM orders
        WHERE deleted_at IS NULL AND status = 'COMPLETED' AND created_at >= @startDate AND created_at <= @endDate`
     )
@@ -45,7 +55,7 @@ function getSummary({ startDate, endDate, dayStartMinutes = 0 }) {
     .prepare(
       `SELECT oi.item_name_snapshot AS name,
               SUM(oi.quantity)      AS quantity,
-              SUM(oi.total_price)   AS revenue
+              SUM(oi.total_price - COALESCE(oi.discount_amount, 0)) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        WHERE o.deleted_at IS NULL AND o.status = 'COMPLETED' AND o.created_at >= @startDate AND o.created_at <= @endDate
@@ -68,6 +78,7 @@ function getSummary({ startDate, endDate, dayStartMinutes = 0 }) {
     totalSales: totals.total_sales,
     totalTax: totals.total_tax,
     netSales: totals.net_sales,
+    totalDiscount: totals.total_discount,
     orderCount: totals.order_count,
     dailyBreakdown,
     topItems,
@@ -108,10 +119,11 @@ function getDeletedSummary({ startDate = null, endDate = null, scope = 'all', da
   const totals = db
     .prepare(
       `SELECT
-         COALESCE(SUM(total), 0)     AS total_sales,
-         COALESCE(SUM(tax_amount), 0) AS total_tax,
-         COALESCE(SUM(subtotal), 0)   AS net_sales,
-         COUNT(*)                     AS order_count
+         COALESCE(SUM(total), 0)                                      AS total_sales,
+         COALESCE(SUM(tax_amount), 0)                                 AS total_tax,
+         COALESCE(SUM(total - tax_amount - delivery_charge), 0)       AS net_sales,
+         COALESCE(SUM(subtotal - (total - tax_amount - delivery_charge)), 0) AS total_discount,
+         COUNT(*)                                                     AS order_count
        FROM orders
        ${where}`
     )
@@ -131,7 +143,7 @@ function getDeletedSummary({ startDate = null, endDate = null, scope = 'all', da
     .prepare(
       `SELECT oi.item_name_snapshot AS name,
               SUM(oi.quantity)      AS quantity,
-              SUM(oi.total_price)   AS revenue
+              SUM(oi.total_price - COALESCE(oi.discount_amount, 0)) AS revenue
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        ${whereJoined}
@@ -154,6 +166,7 @@ function getDeletedSummary({ startDate = null, endDate = null, scope = 'all', da
     totalSales: totals.total_sales,
     totalTax: totals.total_tax,
     netSales: totals.net_sales,
+    totalDiscount: totals.total_discount,
     orderCount: totals.order_count,
     dailyBreakdown,
     topItems,

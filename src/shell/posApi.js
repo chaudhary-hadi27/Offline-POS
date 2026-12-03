@@ -461,11 +461,41 @@ function createMock() {
         if (!payload.lines || payload.lines.length === 0) {
           throw new Error('Cannot submit an empty order.');
         }
-        const subtotal = payload.lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0);
+        let subtotal = 0;
+        let itemDiscountTotal = 0;
+        const mappedItems = payload.lines.map((l) => {
+          const lineTotal = +(l.quantity * l.unitPrice).toFixed(2);
+          subtotal += lineTotal;
+          const dType = l.discountType || null;
+          const dVal = +(l.discountValue || 0);
+          let dAmt = 0;
+          if (dType === 'flat') dAmt = +Math.min(dVal, lineTotal).toFixed(2);
+          else if (dType === 'percent') dAmt = +(lineTotal * Math.min(dVal, 100) / 100).toFixed(2);
+          itemDiscountTotal += dAmt;
+          return {
+            item_id: l.itemId,
+            item_name_snapshot: l.name,
+            item_name_urdu_snapshot: l.nameUrdu && String(l.nameUrdu).trim() ? String(l.nameUrdu).trim() : null,
+            quantity: l.quantity,
+            unit_price: l.unitPrice,
+            total_price: lineTotal,
+            discount_type: dType,
+            discount_value: dVal,
+            discount_amount: dAmt,
+          };
+        });
+        subtotal = +subtotal.toFixed(2);
+        const discountedSubtotal = +(subtotal - itemDiscountTotal).toFixed(2);
+        const ordDiscType = payload.discountType || null;
+        const ordDiscVal = +(payload.discountValue || 0);
+        let ordDiscAmt = 0;
+        if (ordDiscType === 'flat') ordDiscAmt = +Math.min(ordDiscVal, discountedSubtotal).toFixed(2);
+        else if (ordDiscType === 'percent') ordDiscAmt = +(discountedSubtotal * Math.min(ordDiscVal, 100) / 100).toFixed(2);
+        const taxableSubtotal = +(discountedSubtotal - ordDiscAmt).toFixed(2);
         const taxRate = payload.taxRate ?? 0;
-        const taxAmount = +(subtotal * (taxRate / 100)).toFixed(2);
+        const taxAmount = +(taxableSubtotal * (taxRate / 100)).toFixed(2);
         const deliveryCharge = +(payload.deliveryCharge || 0).toFixed(2);
-        const total = +(subtotal + taxAmount + deliveryCharge).toFixed(2);
+        const total = +(taxableSubtotal + taxAmount + deliveryCharge).toFixed(2);
 
         const order = {
           id: state.nextOrderId++,
@@ -479,20 +509,14 @@ function createMock() {
           tax_rate: taxRate,
           tax_amount: taxAmount,
           delivery_charge: deliveryCharge,
+          discount_type: ordDiscType,
+          discount_value: ordDiscVal,
+          discount_amount: ordDiscAmt,
           total,
           created_at: nowIso(),
           status: 'COMPLETED',
           deleted_at: null,
-          items: payload.lines.map((l) => {
-            return {
-              item_id: l.itemId,
-              item_name_snapshot: l.name,
-              item_name_urdu_snapshot: l.nameUrdu && String(l.nameUrdu).trim() ? String(l.nameUrdu).trim() : null,
-              quantity: l.quantity,
-              unit_price: l.unitPrice,
-              total_price: +(l.quantity * l.unitPrice).toFixed(2),
-            };
-          }),
+          items: mappedItems,
         };
         state.orders.push(order);
         return order;
@@ -822,16 +846,17 @@ function createMock() {
        * silently no-oping - lets us visually confirm receipt content
        * without a real printer or a full Electron launch.
        */
-      async printReceipt(orderId) {
+      async printReceipt(orderId, opts = {}) {
         const order = state.orders.find((o) => o.id === orderId);
         if (!order) throw new Error(`Order #${orderId} not found - cannot print.`);
+        const copies = Math.max(1, Math.min(10, Math.round(Number(opts?.copies ?? state.settings.default_print_copies) || 1)));
         const html = buildMockPreviewReceiptHtml(order, state.settings);
         const win = window.open('', '_blank', 'width=380,height=600');
         if (win) {
           win.document.write(html);
           win.document.close();
         }
-        return { printed: true, deviceName: '(preview tab)' };
+        return { printed: true, deviceName: '(preview tab)', copies };
       },
       /**
        * Mirrors buildReceiptHtmlForOrder() in the real Electron main
@@ -986,36 +1011,6 @@ function createMock() {
     // Browser-preview stand-in for the automatic offline backup (the real
     // thing is electron/backup/backupService.js). Just enough state to
     // click through the Backup screen.
-    // Browser preview has no real license (it only exists inside the Electron app).
-    license: {
-      async getStatus() {
-        return {
-          state: 'active',
-          locked: false,
-          plan: 'DEV',
-          tier: 'premium',
-          tierLabel: 'Premium',
-          licensedTier: 'premium',
-          planLabel: 'Browser preview (no license check)',
-          customer: null,
-          issuedAt: null,
-          expiresAt: null,
-          daysLeft: null,
-          expiringSoon: false,
-          hardwareId: 'PREV-IEWW-0000-0000',
-          hardwareIdSource: 'file',
-          clockWarning: null,
-          message: 'Browser preview - there is no license check here.',
-        };
-      },
-      async activate() {
-        throw new Error('License activation only works in the installed POS app.');
-      },
-      async use() {
-        throw new Error('Switching licenses only works in the installed POS app.');
-      },
-    },
-
     backup: (() => {
       const mem = { external: null, snaps: { local: [], external: [] }, lastSuccessAt: null };
       const fakeSnap = () => ({
@@ -1164,6 +1159,201 @@ function createMock() {
         },
       };
     })(),
+
+    accounts: (() => {
+      const accts = [{ id: 1, name: 'Cash in Hand', type: 'cash', opening_balance: 0, current_balance: 0, is_default: 1, is_active: 1, created_at: nowIso() }];
+      const txns = [];
+      let nextAcctId = 2;
+      let nextTxnId = 1;
+      return {
+        async list() { return accts.filter((a) => a.is_active !== 0).map((a) => ({ ...a })); },
+        async create({ name, type, openingBalance = 0, isPetty = false }) {
+          const bal = +(Number(openingBalance) || 0).toFixed(2);
+          const a = { id: nextAcctId++, name, type, opening_balance: bal, current_balance: bal, is_default: 0, is_petty: isPetty ? 1 : 0, is_active: 1, created_at: nowIso() };
+          accts.push(a);
+          return { ...a };
+        },
+        async rename({ id, name }) {
+          const a = accts.find((x) => x.id === Number(id) && x.is_active !== 0);
+          if (!a) throw new Error('Account not found');
+          a.name = String(name || '').trim();
+          return { ...a };
+        },
+        async delete({ id, mode = 'transfer', transferToAccountId = null }) {
+          const a = accts.find((x) => x.id === Number(id) && x.is_active !== 0);
+          if (!a) throw new Error('Account not found');
+          if (a.is_default) throw new Error('Default Cash in Hand cannot be deleted');
+          if (Math.abs(a.current_balance) > 0.001 && mode === 'transfer') {
+            const t = accts.find((x) => x.id === Number(transferToAccountId) && x.is_active !== 0);
+            if (!t) throw new Error('Target account not found');
+            t.current_balance = +(t.current_balance + a.current_balance).toFixed(2);
+          }
+          a.current_balance = 0;
+          a.is_active = 0;
+          return { deleted: true, id };
+        },
+        async cashIn({ accountId, amount, description }) {
+          const a = accts.find((x) => x.id === Number(accountId));
+          if (!a) throw new Error('Account not found');
+          a.current_balance = +(a.current_balance + Number(amount)).toFixed(2);
+          const t = { id: nextTxnId++, account_id: a.id, account_name: a.name, txn_type: 'cash_in', amount: Number(amount), direction: 'in', balance_after: a.current_balance, description, created_at: nowIso() };
+          txns.unshift(t);
+          return { transaction: t, account: { ...a } };
+        },
+        async cashOut({ accountId, amount, description }) {
+          const a = accts.find((x) => x.id === Number(accountId));
+          if (!a) throw new Error('Account not found');
+          a.current_balance = +(a.current_balance - Number(amount)).toFixed(2);
+          const t = { id: nextTxnId++, account_id: a.id, account_name: a.name, txn_type: 'cash_out', amount: Number(amount), direction: 'out', balance_after: a.current_balance, description, created_at: nowIso() };
+          txns.unshift(t);
+          return { transaction: t, account: { ...a } };
+        },
+        async transfer({ fromAccountId, toAccountId, amount, description }) {
+          const from = accts.find((x) => x.id === Number(fromAccountId));
+          const to = accts.find((x) => x.id === Number(toAccountId));
+          if (!from || !to) throw new Error('Account not found');
+          from.current_balance = +(from.current_balance - Number(amount)).toFixed(2);
+          to.current_balance = +(to.current_balance + Number(amount)).toFixed(2);
+          txns.unshift({ id: nextTxnId++, account_id: to.id, account_name: to.name, txn_type: 'transfer_in', amount: Number(amount), direction: 'in', balance_after: to.current_balance, description, created_at: nowIso() });
+          txns.unshift({ id: nextTxnId++, account_id: from.id, account_name: from.name, txn_type: 'transfer_out', amount: Number(amount), direction: 'out', balance_after: from.current_balance, description, created_at: nowIso() });
+          return { ok: true };
+        },
+        async listTransactions() { return txns.slice(); },
+        async reconcile(p) { return { id: 1, ...p, expected_cash: 0, difference: p.countedCash || 0, created_at: nowIso() }; },
+        async listReconciliations() { return []; },
+      };
+    })(),
+
+    inventory: {
+      async list() { return []; },
+      async listCategories() { return ['General', 'Beverages', 'Raw Material', 'Packaging']; },
+      async addCategory(c) { return { category: c }; },
+      async renameCategory() { return { renamed: 0 }; },
+      async deleteCategory() { return { updated: 0 }; },
+      async create(p) { return { id: 1, ...p, current_qty: p.openingQty || 0, avg_cost: 0, stock_value: 0, gross_profit: 0 }; },
+      async update(id, p) { return { id, ...p }; },
+      async deleteItem(id) { return { deleted: true, id }; },
+      async purchase() { return {}; },
+      async purchaseBatch(p) { return { purchaseIds: [1], grandTotal: 0, paidAmount: p.paidAmount || 0, remaining: 0, status: 'PAID' }; },
+      async adjust() { return {}; },
+      async listMovements() { return []; },
+      async listPurchases() { return []; },
+      async reinvestmentSummary() { return { items: [], totals: { initialInvestment: 0, totalPurchasedCost: 0, salesRevenue: 0, cogs: 0, grossProfit: 0, reinvestedAmount: 0, remainingInventoryValue: 0 }, accounts: [], funds: [], reservedFundsTotal: 0, totalCashAndBank: 0, availableFunds: 0 }; },
+      async setMenuLink() { return { linked: false }; },
+      async listMenuLinks() { return []; },
+      async listFunds() { return []; },
+      async createFund(p) { return { id: 1, ...p, balance: 0, allocated_total: 0, spent_total: 0 }; },
+      async deleteFund(id) { return { deleted: true, id }; },
+      async allocateFund() { return {}; },
+      async transferFunds() { return {}; },
+      async releaseFund() { return {}; },
+      async listFundTxns() { return []; },
+    },
+
+    expenses: {
+      async record(p) { return { id: 1, ...p, status: 'ACTIVE', payment_status: p.paymentMode === 'credit' ? 'UNPAID' : p.paymentMode === 'partial' ? 'PARTIAL' : 'PAID', paid_amount: p.paymentMode === 'credit' ? 0 : p.paidAmount || p.amount }; },
+      async reverse(id) { return { id, status: 'REVERSED' }; },
+      async payCredit({ expenseId }) { return { id: expenseId, payment_status: 'PAID' }; },
+      async list() { return []; },
+      async listCategories() { return ['Rent', 'Electricity', 'Gas', 'Internet', 'Salaries', 'Fuel', 'Repairs', 'Marketing', 'Cleaning', 'Miscellaneous']; },
+      async addCategory(c) { return { category: c }; },
+      async renameCategory() { return { renamed: 0 }; },
+      async deleteCategory() { return { updated: 0 }; },
+      async listStaff() { return []; },
+      async createStaff(p) { return { id: Date.now(), ...p, paid_this_month: 0, remaining_this_month: p.monthlySalary || 0 }; },
+      async deleteStaff(id) { return { deleted: true, id }; },
+      async deductStaff() { return {}; },
+      async payStaffSalary() { return {}; },
+    },
+
+    suppliers: {
+      async list() { return []; },
+      async create(p) { return { id: 1, ...p, outstanding_balance: 0, advance_balance: 0 }; },
+      async delete(id) { return { deleted: true, id }; },
+      async getLedger() { return { supplier: { id: 1, name: '', outstanding_balance: 0, advance_balance: 0 }, totalPurchases: 0, totalPayments: 0, totalReturns: 0, outstandingBalance: 0, advanceBalance: 0, purchases: [], payables: [], payments: [], returns: [] }; },
+      async recordAdvance() { return {}; },
+      async returnStock() { return {}; },
+    },
+
+    payables: {
+      async list() { return []; },
+      async pay() { return {}; },
+      async listPayments() { return []; },
+    },
+
+    reports: {
+      async getProfitAndLoss() {
+        return { orderCount: 0, grossSales: 0, totalDiscounts: 0, netRevenue: 0, totalTax: 0, totalDelivery: 0, totalCollected: 0, cogs: 0, grossProfit: 0, totalExpenses: 0, netProfit: 0, expensesByCategory: [], dailySales: [], dailyExpenses: [], accounts: [], cashInHand: 0, pettyCashBalance: 0, totalCashAndBank: 0, reservedFundsTotal: 0, availableFundsTotal: 0, unpaidBillsCount: 0, unpaidBillsTotal: 0, openPayablesCount: 0, totalOutstandingPayables: 0, inventoryItemCount: 0, inventoryValuation: 0, lowStockCount: 0 };
+      },
+      async getAlertsAndLeakage() {
+        return { voidedOrders: [], highDiscounts: [], cashVariances: [], stockAdjustments: [], staffDue: [], unpaidSuppliers: [], unpaidExpenses: [], lowStockItems: [] };
+      },
+    },
+
+    audit: {
+      async list() { return []; },
+    },
+
+    smartkodeAi: {
+      async getDashboard() {
+        return {
+          range: { startDate: '', endDate: '', prevStartDate: '', prevEndDate: '' },
+          kpis: {
+            totalSales: { value: 0, prev: 0, changePct: 0 },
+            netProfit: { value: 0, prev: 0, changePct: 0 },
+            totalOrders: { value: 0, prev: 0, changePct: 0 },
+            avgOrderValue: { value: 0, prev: 0, changePct: 0 },
+            totalCustomers: { value: 0, activeInPeriod: 0, prev: 0, changePct: 0 },
+            salesGrowth: { value: 0, prev: 0, curr: 0 },
+            profitGrowth: { value: 0, prev: 0, curr: 0 },
+            customerGrowth: { value: 0, prev: 0, curr: 0 },
+          },
+          charts: { dailySeries: [], topProducts: [], lowProducts: [], categorySales: [], peakHours: [], brandPerformance: [] },
+          customerInsights: { totalCustomers: 0, newCustomers: 0, returningCustomers: 0, regularCount: 0, highSpenderCount: 0, decliningRegularCount: 0, repeatRatePct: 0, avgCustomerSpend: 0 },
+          opportunities: [],
+          pnlSummary: {},
+        };
+      },
+      async runPrediction(p = {}) {
+        return {
+          horizonDays: p.horizonDays || 30,
+          insufficientData: true,
+          activeHistoryDays: 0,
+          assumptions: { avgDailySales: 0, medianDailySales: 0, baselineDailySales: 0, avgOrdersPerDay: 0, historicalAov: 500, effectiveSpend: 500, grossMarginPct: 25, dailyOperatingExpense: 0 },
+          baseline: { expectedSales: 0, expectedProfit: 0, expectedOrders: 0 },
+          scenario: { expectedSales: 0, expectedProfit: 0, additionalDailySales: 0, additionalPeriodSales: 0 },
+          forecastSeries: [],
+          scenarios30: [],
+          explanation: '',
+        };
+      },
+      async listGoals() { return []; },
+      async saveGoal(g) { return { id: Date.now(), ...g, currentValue: 0, progressPct: 0, remaining: g.targetValue || 0 }; },
+      async deleteGoal() { return { deleted: true }; },
+      async getSettings() {
+        return { provider: 'gemini', geminiModel: 'gemini-3.5-flash-lite', groqModel: 'openai/gpt-oss-20b', dailyLimit: 50, hasGeminiKey: false, geminiKeyMasked: '', hasGroqKey: false, groqKeyMasked: '', usageToday: 0, tokensToday: 0, usageMonth: 0, tokensMonth: 0 };
+      },
+      async saveSettings(p) { return { ...(await this.getSettings()), ...p }; },
+      async testProvider() { return { ok: false, message: 'Preview mode — run in Electron for live test.' }; },
+      async ask({ question, lang }) {
+        return { ok: true, mode: 'offline_fallback', answer: lang === 'en' ? `Preview mode answer for: "${question}"` : `Preview mode: "${question}" ke liye live POS database Electron app mein chalta hai.` };
+      },
+      async voiceParse({ audioBytes, mimeType, textOverride }) {
+        const text = String(textOverride || (audioBytes ? '(preview voice transcript)' : '')).trim();
+        return {
+          transcript: text,
+          intent: text ? 'qna' : 'unknown',
+          summary: text ? `Preview mode: voice parsed "${text}".` : '',
+          fields: {},
+          missingFields: [],
+          sttProvider: null,
+          provider: null,
+        };
+      },
+      async voiceExecute({ intent, fields }) {
+        return { ok: true, mode: 'preview', message: `Preview mode: voice action "${intent}" would execute here.` };
+      },
+    },
 
     files: {
       getPathForFile(file) {

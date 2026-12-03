@@ -120,7 +120,7 @@ contextBridge.exposeInMainWorld('pos', {
   },
 
   printer: {
-    printReceipt: (orderId) => invoke(CH.PRINTER_PRINT_RECEIPT, orderId),
+    printReceipt: (orderId, opts) => invoke(CH.PRINTER_PRINT_RECEIPT, orderId, opts),
     getReceiptHtml: (orderId) => invoke(CH.PRINTER_GET_RECEIPT_HTML, orderId),
     listPrinters: () => invoke(CH.PRINTER_LIST_PRINTERS),
   },
@@ -140,12 +140,6 @@ contextBridge.exposeInMainWorld('pos', {
       }
       return file && file.path ? file.path : null;
     },
-  },
-
-  license: {
-    getStatus: () => invoke(CH.LICENSE_GET_STATUS),
-    activate: (text) => invoke(CH.LICENSE_ACTIVATE, text),
-    use: (slot) => invoke(CH.LICENSE_USE, slot),
   },
 
   backup: {
@@ -183,5 +177,98 @@ contextBridge.exposeInMainWorld('pos', {
       remove: (id) => invoke(CH.WHATSAPP_TEMPLATE_DELETE, id),
     },
     getImage: (relativePath) => invoke(CH.WHATSAPP_IMAGE_GET, relativePath),
+  },
+
+  accounts: {
+    list: (opts) => invoke(CH.ACCOUNT_LIST, opts),
+    create: (payload) => invoke(CH.ACCOUNT_CREATE, payload),
+    rename: (payload) => invoke(CH.ACCOUNT_RENAME, payload),
+    delete: (payload) => invoke(CH.ACCOUNT_DELETE, payload),
+    cashIn: (payload) => invoke(CH.ACCOUNT_CASH_IN, payload),
+    cashOut: (payload) => invoke(CH.ACCOUNT_CASH_OUT, payload),
+    transfer: (payload) => invoke(CH.ACCOUNT_TRANSFER, payload),
+    listTransactions: (filters) => invoke(CH.ACCOUNT_LIST_TXNS, filters),
+    reconcile: (payload) => invoke(CH.ACCOUNT_RECONCILE, payload),
+    listReconciliations: (filters) => invoke(CH.ACCOUNT_LIST_RECONCILIATIONS, filters),
+  },
+
+  inventory: {
+    list: (filters) => invoke(CH.INVENTORY_LIST, filters),
+    listCategories: () => invoke(CH.INVENTORY_LIST_CATEGORIES),
+    addCategory: (name) => invoke(CH.INVENTORY_ADD_CATEGORY, name),
+    renameCategory: (oldName, newName) => invoke(CH.INVENTORY_RENAME_CATEGORY, oldName, newName),
+    deleteCategory: (categoryName, options) => invoke(CH.INVENTORY_DELETE_CATEGORY, categoryName, options),
+    create: (payload) => invoke(CH.INVENTORY_CREATE, payload),
+    update: (id, payload) => invoke(CH.INVENTORY_UPDATE, id, payload),
+    deleteItem: (id) => invoke(CH.INVENTORY_DELETE, id),
+    purchase: (payload) => invoke(CH.INVENTORY_PURCHASE, payload),
+    purchaseBatch: (payload) => invoke(CH.INVENTORY_PURCHASE_BATCH, payload),
+    adjust: (payload) => invoke(CH.INVENTORY_ADJUST, payload),
+    listMovements: (filters) => invoke(CH.INVENTORY_LIST_MOVEMENTS, filters),
+    listPurchases: (filters) => invoke(CH.INVENTORY_LIST_PURCHASES, filters),
+    reinvestmentSummary: (filters) => invoke(CH.INVENTORY_REINVESTMENT, filters),
+    setMenuLink: (payload) => invoke(CH.INVENTORY_SET_MENU_LINK, payload),
+    listMenuLinks: () => invoke(CH.INVENTORY_LIST_MENU_LINKS),
+    listFunds: () => invoke(CH.REINVEST_LIST_FUNDS),
+    createFund: (payload) => invoke(CH.REINVEST_CREATE_FUND, payload),
+    deleteFund: (id) => invoke(CH.REINVEST_DELETE_FUND, id),
+    allocateFund: (payload) => invoke(CH.REINVEST_ALLOCATE, payload),
+    transferFunds: (payload) => invoke(CH.REINVEST_TRANSFER, payload),
+    releaseFund: (payload) => invoke(CH.REINVEST_RELEASE, payload),
+    listFundTxns: (filters) => invoke(CH.REINVEST_LIST_TXNS, filters),
+  },
+
+  expenses: {
+    record: (payload) => invoke(CH.EXPENSE_RECORD, payload),
+    reverse: (expenseId) => invoke(CH.EXPENSE_REVERSE, expenseId),
+    payCredit: (payload) => invoke(CH.EXPENSE_PAY_CREDIT, payload),
+    list: (filters) => invoke(CH.EXPENSE_LIST, filters),
+    listCategories: () => invoke(CH.EXPENSE_LIST_CATEGORIES),
+    listStaff: (payMonth) => invoke(CH.EXPENSE_STAFF_LIST, payMonth),
+    createStaff: (payload) => invoke(CH.EXPENSE_STAFF_CREATE, payload),
+    deleteStaff: (id) => invoke(CH.EXPENSE_STAFF_DELETE, id),
+    deductStaff: (payload) => invoke(CH.EXPENSE_STAFF_DEDUCT, payload),
+    payStaffSalary: (payload) => invoke(CH.EXPENSE_STAFF_PAY, payload),
+    addCategory: (name) => invoke(CH.EXPENSE_ADD_CATEGORY, name),
+    renameCategory: (oldName, newName) => invoke(CH.EXPENSE_RENAME_CATEGORY, oldName, newName),
+    deleteCategory: (categoryName, options) => invoke(CH.EXPENSE_DELETE_CATEGORY, categoryName, options),
+  },
+
+  suppliers: {
+    list: () => invoke(CH.SUPPLIER_LIST),
+    create: (payload) => invoke(CH.SUPPLIER_CREATE, payload),
+    delete: (id, options) => invoke(CH.SUPPLIER_DELETE, id, options),
+    getLedger: (supplierId) => invoke(CH.SUPPLIER_LEDGER, supplierId),
+    recordAdvance: (payload) => invoke(CH.SUPPLIER_ADVANCE, payload),
+    returnStock: (payload) => invoke(CH.SUPPLIER_RETURN, payload),
+  },
+
+  payables: {
+    list: (filters) => invoke(CH.PAYABLE_LIST, filters),
+    pay: (payload) => invoke(CH.PAYABLE_PAY, payload),
+    listPayments: (filters) => invoke(CH.PAYABLE_LIST_PAYMENTS, filters),
+  },
+
+  reports: {
+    getProfitAndLoss: (range) => invoke(CH.REPORT_PNL, range),
+    getAlertsAndLeakage: (range) => invoke(CH.REPORT_ALERTS_LEAKAGE, range),
+  },
+
+  audit: {
+    list: (filters) => invoke(CH.AUDIT_LIST, filters),
+  },
+
+  smartkodeAi: {
+    getDashboard: (params) => invoke(CH.AI_DASHBOARD, params),
+    runPrediction: (params) => invoke(CH.AI_PREDICT, params),
+    listGoals: () => invoke(CH.AI_GOALS_LIST),
+    saveGoal: (goal) => invoke(CH.AI_GOALS_SAVE, goal),
+    deleteGoal: (id) => invoke(CH.AI_GOALS_DELETE, id),
+    getSettings: () => invoke(CH.AI_GET_SETTINGS),
+    saveSettings: (payload) => invoke(CH.AI_SAVE_SETTINGS, payload),
+    testProvider: (provider) => invoke(CH.AI_TEST_PROVIDER, provider),
+    ask: (payload) => invoke(CH.AI_ASK, payload),
+    voiceParse: ({ audioBytes, mimeType, textOverride }) => invoke(CH.AI_VOICE_PARSE, { audioBytes, mimeType, textOverride }),
+    voiceExecute: ({ intent, fields }) => invoke(CH.AI_VOICE_EXECUTE, { intent, fields }),
   },
 });

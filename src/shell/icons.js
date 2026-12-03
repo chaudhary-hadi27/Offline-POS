@@ -74,6 +74,7 @@ export const icons = {
   `),
   chevronRight: base(`<path d="M9 5l7 7-7 7" />`),
   chevronLeft: base(`<path d="M15 5l-7 7 7 7" />`),
+  sparkles: base(`<path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z" /><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />`),
   clock: base(`<circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" />`),
   home: base(`<path d="M4 11.5 12 4l8 7.5" /><path d="M6 10v9.5h12V10" />`),
   edit: base(`
@@ -122,8 +123,107 @@ export const icons = {
     <path d="M6 7l1 12.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 7" />
     <path d="M10 11v6M14 11v6" />
   `),
+  calculator: base(`
+    <rect x="4" y="2.5" width="16" height="19" rx="2.5" />
+    <rect x="7.5" y="6" width="9" height="3.5" rx="0.8" />
+    <path d="M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01M16 16.5h.01" />
+  `),
+  wallet: base(`
+    <rect x="3" y="6" width="18" height="13" rx="2.5" />
+    <path d="M16 12.5h5v2.5h-5a1.25 1.25 0 0 1 0-2.5z" />
+    <path d="M5.5 6V4.5A1.5 1.5 0 0 1 7 3h10.5a1.5 1.5 0 0 1 1.5 1.5V6" />
+  `),
+  package: base(`
+    <path d="M12 3L4 7.5v9L12 21l8-4.5v-9L12 3z" />
+    <path d="M4 7.5L12 12l8-4.5M12 12v9" />
+  `),
+  creditCard: base(`
+    <rect x="3" y="5.5" width="18" height="13" rx="2" />
+    <path d="M3 10h18M7 15h4" />
+  `),
+  download: base(`
+    <path d="M12 4v11m0 0l-4-4m4 4l4-4" />
+    <path d="M4 18v1a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-1" />
+  `),
+  cart: base(`
+    <circle cx="9" cy="20" r="1.4" />
+    <circle cx="17.5" cy="20" r="1.4" />
+    <path d="M2.5 3.5h2.8l2.2 11.2a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.15L21 7H6.2" />
+  `),
+  shield: base(`
+    <path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.4-7.5 9.5-4.3-1.1-7.5-4.9-7.5-9.5V6L12 3z" />
+    <path d="M9.5 12l1.8 1.8 3.5-3.8" />
+  `),
+  mic: base(`
+    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="23" />
+    <line x1="8" y1="23" x2="16" y2="23" />
+  `),
+  speaker: base(`
+    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+    <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+    <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+  `),
 };
 
 export function iconMarkup(name) {
   return icons[name] || icons.home;
+}
+
+const DOCK_TILE_PALETTE = {
+  home: ['#FB923C', '#EA580C'],
+  shield: ['#E95420', '#9A3412'],
+  receipt: ['#3B82F6', '#1D4ED8'],
+  utensils: ['#F97316', '#C2410C'],
+  history: ['#6366F1', '#4338CA'],
+  users: ['#14B8A6', '#0F766E'],
+  chart: ['#22C55E', '#15803D'],
+  wallet: ['#8B5CF6', '#6D28D9'],
+  package: ['#F59E0B', '#B45309'],
+  creditCard: ['#F43F5E', '#BE123C'],
+  settings: ['#64748B', '#334155'],
+};
+
+/**
+ * Real multi-colour app-style SVG icons for the left dock.
+ * WhatsApp renders its signature green-and-white speech-bubble phone mark;
+ * all other modules render a vibrant gradient tile with crisp white vector glyphs.
+ */
+export function coloredDockIconMarkup(name, sizePx = 38) {
+  const s = Number(sizePx) || 38;
+  if (name === 'whatsapp') {
+    return `
+      <svg width="${s}" height="${s}" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="36" height="36" rx="10" fill="#25D366" />
+        <path d="M20 8.5C13.65 8.5 8.5 13.5 8.5 19.65c0 2.08.58 4.1 1.68 5.84L8.8 31.5l6.22-1.6a11.7 11.7 0 0 0 4.98 1.1c6.35 0 11.5-5 11.5-11.35C31.5 13.5 26.35 8.5 20 8.5Z" fill="#FFFFFF" />
+        <path d="M20 10.6c5.16 0 9.35 4.05 9.35 9.05S25.16 28.7 20 28.7c-1.56 0-3.1-.38-4.46-1.1l-.32-.17-3.32.85.88-3.18-.2-.33a8.85 8.85 0 0 1-1.43-4.82c0-5 4.2-9.05 9.35-9.05Z" fill="#25D366" />
+        <path d="M16.95 14.55c-.23-.5-.47-.51-.69-.52h-.59c-.2 0-.53.08-.81.38-.28.3-1.07 1.03-1.07 2.52s1.1 2.92 1.25 3.12c.15.2 2.12 3.35 5.23 4.56 2.59 1.01 3.12.81 3.68.76.56-.05 1.81-.73 2.06-1.44.26-.7.26-1.31.18-1.44-.08-.13-.28-.2-.59-.35-.3-.15-1.81-.88-2.09-.98-.28-.1-.48-.15-.69.15-.2.3-.79.98-.97 1.18-.18.2-.36.23-.66.08-.3-.15-1.29-.47-2.46-1.5-.91-.8-1.52-1.78-1.7-2.08-.18-.3-.02-.46.13-.61.14-.14.3-.35.46-.53.15-.18.2-.3.3-.5.1-.2.05-.38-.03-.53-.07-.15-.67-1.64-.94-2.16Z" fill="#FFFFFF" />
+      </svg>
+    `;
+  }
+
+  const [c1, c2] = DOCK_TILE_PALETTE[name] || DOCK_TILE_PALETTE.home;
+  const gradId = `dock-grad-${name}-${Math.round(s)}`;
+  const inner = icons[name] || icons.home;
+  // Extract the inner SVG children from icons[name] and render crisp white on the colored tile
+  const innerPaths = inner
+    .replace(/<svg[^>]*>/i, '')
+    .replace(/<\/svg>/i, '')
+    .trim();
+
+  return `
+    <svg width="${s}" height="${s}" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="${c1}" />
+          <stop offset="100%" stop-color="${c2}" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="36" height="36" rx="10" fill="url(#${gradId})" />
+      <g transform="translate(8 8)" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" color="#FFFFFF">
+        ${innerPaths}
+      </g>
+    </svg>
+  `;
 }

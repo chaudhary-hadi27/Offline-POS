@@ -132,12 +132,154 @@ function runMigrations(db) {
   // the column is guaranteed to exist either way.
   db.exec('CREATE INDEX IF NOT EXISTS idx_customers_phone_normalized ON customers (phone_normalized)');
 
+  // Live discount system: order-level and item-level discount fields.
+  // Existing installs get the columns added with safe defaults (0 / NULL)
+  // so every old row reads as "no discount applied".
+  if (!orderColumns.includes('discount_type')) {
+    db.exec("ALTER TABLE orders ADD COLUMN discount_type TEXT");          // 'flat' | 'percent' | NULL
+    db.exec("ALTER TABLE orders ADD COLUMN discount_value REAL NOT NULL DEFAULT 0");
+    db.exec("ALTER TABLE orders ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0");
+  }
+  if (!orderItemColumns.includes('discount_type')) {
+    db.exec("ALTER TABLE order_items ADD COLUMN discount_type TEXT");     // 'flat' | 'percent' | NULL
+    db.exec("ALTER TABLE order_items ADD COLUMN discount_value REAL NOT NULL DEFAULT 0");
+    db.exec("ALTER TABLE order_items ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0");
+  }
+
+  // Link orders to the payment account (defaults to Cash in Hand).
+  if (!orderColumns.includes('payment_account_id')) {
+    db.exec("ALTER TABLE orders ADD COLUMN payment_account_id INTEGER REFERENCES accounts (id)");
+  }
+
+  // Separate Petty Cash from Cash in Hand on upgraded databases.
+  const accountColumns = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
+  if (!accountColumns.includes('is_petty')) {
+    db.exec('ALTER TABLE accounts ADD COLUMN is_petty INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Track paid vs credit on expenses on upgraded databases.
+  const expenseColumns = db.prepare('PRAGMA table_info(expenses)').all().map((c) => c.name);
+  if (!expenseColumns.includes('payment_mode')) {
+    db.exec("ALTER TABLE expenses ADD COLUMN payment_mode TEXT NOT NULL DEFAULT 'paid'");
+    db.exec("ALTER TABLE expenses ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'PAID'");
+    db.exec('ALTER TABLE expenses ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0');
+    db.exec('UPDATE expenses SET paid_amount = amount WHERE payment_status = \'PAID\'');
+  }
+  if (!expenseColumns.includes('notes')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN notes TEXT');
+  }
+
+  // Supplier advances & enhanced purchase invoice tracking on upgraded databases.
+  const supplierColumns = db.prepare('PRAGMA table_info(suppliers)').all().map((c) => c.name);
+  if (!supplierColumns.includes('advance_balance')) {
+    db.exec('ALTER TABLE suppliers ADD COLUMN advance_balance REAL NOT NULL DEFAULT 0');
+  }
+  if (!supplierColumns.includes('is_active')) {
+    db.exec('ALTER TABLE suppliers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
+  }
+
+  const purchaseColumns = db.prepare('PRAGMA table_info(inventory_purchases)').all().map((c) => c.name);
+  if (!purchaseColumns.includes('purchase_date')) {
+    db.exec('ALTER TABLE inventory_purchases ADD COLUMN purchase_date TEXT');
+    db.exec('ALTER TABLE inventory_purchases ADD COLUMN invoice_no TEXT');
+    db.exec('ALTER TABLE inventory_purchases ADD COLUMN paid_amount REAL NOT NULL DEFAULT 0');
+    db.exec("ALTER TABLE inventory_purchases ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'PAID'");
+    db.exec('ALTER TABLE inventory_purchases ADD COLUMN fund_id INTEGER');
+    db.exec("UPDATE inventory_purchases SET paid_amount = CASE WHEN payment_mode = 'paid' THEN total_cost ELSE 0 END, payment_status = CASE WHEN payment_mode = 'paid' THEN 'PAID' ELSE 'UNPAID' END");
+  }
+
+  const fundCols = db.prepare('PRAGMA table_info(reinvestment_funds)').all().map((c) => c.name);
+  if (fundCols.length > 0 && !fundCols.includes('released_total')) {
+    db.exec('ALTER TABLE reinvestment_funds ADD COLUMN released_total REAL NOT NULL DEFAULT 0');
+  }
+  if (fundCols.length > 0 && !fundCols.includes('source_account_id')) {
+    db.exec('ALTER TABLE reinvestment_funds ADD COLUMN source_account_id INTEGER REFERENCES accounts (id)');
+  }
+
+  const staffCols = db.prepare('PRAGMA table_info(staff_members)').all().map((c) => c.name);
+  if (staffCols.length > 0 && !staffCols.includes('salary_due_day')) {
+    db.exec('ALTER TABLE staff_members ADD COLUMN salary_due_day INTEGER NOT NULL DEFAULT 1');
+  }
+  if (staffCols.length > 0 && !staffCols.includes('pay_cycle')) {
+    db.exec("ALTER TABLE staff_members ADD COLUMN pay_cycle TEXT NOT NULL DEFAULT 'monthly'");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS staff_deductions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_id INTEGER NOT NULL REFERENCES staff_members (id),
+      amount REAL NOT NULL CHECK (amount > 0),
+      reason TEXT,
+      pay_month TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  const fundTxnCols = db.prepare('PRAGMA table_info(reinvestment_fund_txns)').all().map((c) => c.name);
+  if (fundTxnCols.length > 0 && !fundTxnCols.includes('idempotency_key')) {
+    db.exec('ALTER TABLE reinvestment_fund_txns ADD COLUMN idempotency_key TEXT');
+  }
+  if (fundTxnCols.length > 0 && !fundTxnCols.includes('account_id')) {
+    db.exec('ALTER TABLE reinvestment_fund_txns ADD COLUMN account_id INTEGER REFERENCES accounts (id)');
+  }
+  const expCols = db.prepare('PRAGMA table_info(expenses)').all().map((c) => c.name);
+  if (expCols.length > 0 && !expCols.includes('idempotency_key')) {
+    db.exec('ALTER TABLE expenses ADD COLUMN idempotency_key TEXT');
+  }
+
+  // Seed default Cash in Hand account on fresh or upgraded databases.
+  const acctCount = db.prepare('SELECT COUNT(*) AS cnt FROM accounts').get().cnt;
+  if (acctCount === 0) {
+    db.prepare(
+      "INSERT INTO accounts (name, type, opening_balance, current_balance, is_default) VALUES ('Cash in Hand', 'cash', 0, 0, 1)"
+    ).run();
+  }
+
   // WhatsApp campaign "history" moved out of the database entirely -
   // it now lives only in memory + a JSON snapshot (see
   // electron/whatsapp/campaignStore.js). Drop the old tables on any
   // install that still has them so nothing is silently left behind.
   db.exec('DROP TABLE IF EXISTS whatsapp_campaign_recipients');
   db.exec('DROP TABLE IF EXISTS whatsapp_campaigns');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ai_business_goals (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      title          TEXT NOT NULL,
+      metric         TEXT NOT NULL CHECK (metric IN ('sales', 'profit', 'orders', 'customers', 'aov')),
+      target_value   REAL NOT NULL CHECK (target_value > 0),
+      baseline_value REAL NOT NULL DEFAULT 0,
+      deadline       TEXT,
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS ai_usage_logs (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider    TEXT NOT NULL,
+      model       TEXT NOT NULL,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      status      TEXT NOT NULL DEFAULT 'ok',
+      error_msg   TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS staff_members (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      name           TEXT NOT NULL,
+      role           TEXT,
+      phone          TEXT,
+      monthly_salary REAL NOT NULL DEFAULT 0 CHECK (monthly_salary >= 0),
+      is_active      INTEGER NOT NULL DEFAULT 1,
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS staff_salary_payments (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_id    INTEGER NOT NULL REFERENCES staff_members (id),
+      expense_id  INTEGER REFERENCES expenses (id),
+      pay_type    TEXT NOT NULL DEFAULT 'salary' CHECK (pay_type IN ('advance', 'salary')),
+      amount      REAL NOT NULL CHECK (amount > 0),
+      pay_month   TEXT NOT NULL,
+      account_id  INTEGER NOT NULL REFERENCES accounts (id),
+      notes       TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
 }
 
 function getDb() {

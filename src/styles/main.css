@@ -10,27 +10,145 @@
 @tailwind utilities;
 
 :root {
-  /* GNOME/Yaru-style snappy ease-out (not Material's 0.4,0,0.2,1) -
-     fast initial movement that settles smoothly, no linear-feeling start. */
   --ease-ubuntu: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Light Mode Tokens (Soft Warm Off-White & Yellow) */
+  --bg-main: #F5F3EE;
+  --bg-sidebar: #FAF8F5;
+  --bg-card: #FAF8F5;
+  --bg-raised: #F2EFE9;
+  --bg-elevated: #EAE6DE;
+  --border-default: #E2DDD3;
+  --border-strong: #CFC9BC;
+  --text-primary: #171717;
+  --text-secondary: #525252;
+  --text-muted: #737373;
+
+  --accent: #D9A514;
+  --accent-hover: #B8890E;
+  --accent-soft: rgba(217, 165, 20, 0.14);
+  --accent-ink: #171717;
+
+  --success-soft: rgba(22, 163, 74, 0.12);
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --info-soft: rgba(59, 130, 246, 0.12);
+
+  --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 1px 3px 0 rgba(0, 0, 0, 0.06);
+  --shadow-card-hover: 0 4px 12px -2px rgba(0, 0, 0, 0.10), 0 2px 4px -2px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 20px 40px -8px rgba(0, 0, 0, 0.25);
 }
 
-/* ---------- Night Shift Mode ----------
-   Backgrounds swap to obsidian; crimson accents are deliberately
-   NOT overridden here, so branding stays identical in both themes. */
-[data-theme='dark'] body {
-  background-color: #0f172a;
-  color: #e5e7eb;
+/* Dark Mode Tokens (Deep Black / Charcoal + Warm Yellow) */
+[data-theme='dark'] {
+  --bg-main: #090909;
+  --bg-sidebar: #101010;
+  --bg-card: #161616;
+  --bg-raised: #121212;
+  --bg-elevated: #202020;
+  --border-default: #282828;
+  --border-strong: #3A3A3A;
+  --text-primary: #F5F5F5;
+  --text-secondary: #A3A3A3;
+  --text-muted: #8A8A8A;
+
+  --accent: #F5C542;
+  --accent-hover: #E5B42F;
+  --accent-soft: rgba(245, 197, 66, 0.16);
+  --accent-ink: #171717;
+
+  --success-soft: rgba(22, 163, 74, 0.18);
+  --danger-soft: rgba(220, 38, 38, 0.18);
+  --warning-soft: rgba(245, 158, 11, 0.18);
+  --info-soft: rgba(59, 130, 246, 0.18);
+
+  --shadow-card: 0 1px 2px 0 rgba(0, 0, 0, 0.35), 0 1px 3px 0 rgba(0, 0, 0, 0.25);
+  --shadow-card-hover: 0 6px 16px -2px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+
+  --accent-ring: rgba(245, 197, 66, 0.4);
+  --accent-tint: rgba(245, 197, 66, 0.14);
 }
-[data-theme='dark'] .surface-panel {
-  background-color: #161f36;
-  border-color: #26314d;
+
+/* Controlled yellow & orange shade variants */
+[data-accent-shade='lemon'] {
+  --accent: #FDE047;
+  --accent-hover: #FACC15;
+  --accent-soft: rgba(253, 224, 71, 0.16);
 }
-[data-theme='dark'] .text-ink {
-  color: #e5e7eb;
+[data-theme='light'][data-accent-shade='lemon'] {
+  --accent: #CA8A04;
+  --accent-hover: #A16207;
+  --accent-soft: rgba(202, 138, 4, 0.14);
 }
-[data-theme='dark'] .text-ink-secondary {
-  color: #cbd5e1;
+[data-accent-shade='amber'] {
+  --accent: #F59E0B;
+  --accent-hover: #D97706;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+}
+[data-theme='light'][data-accent-shade='amber'] {
+  --accent: #D97706;
+  --accent-hover: #B45309;
+  --accent-soft: rgba(217, 119, 6, 0.14);
+}
+[data-accent-shade='gold'] {
+  --accent: #EAB308;
+  --accent-hover: #CA8A04;
+  --accent-soft: rgba(234, 179, 8, 0.16);
+}
+[data-theme='light'][data-accent-shade='gold'] {
+  --accent: #CA8A04;
+  --accent-hover: #A16207;
+  --accent-soft: rgba(202, 138, 4, 0.14);
+}
+[data-accent-shade='orange'] {
+  --accent: #F97316;
+  --accent-hover: #EA580C;
+  --accent-soft: rgba(249, 115, 22, 0.18);
+}
+[data-theme='light'][data-accent-shade='orange'] {
+  --accent: #EA580C;
+  --accent-hover: #C2410C;
+  --accent-soft: rgba(234, 88, 12, 0.14);
+}
+[data-accent-shade='deep-orange'] {
+  --accent: #EA580C;
+  --accent-hover: #C2410C;
+  --accent-soft: rgba(234, 88, 12, 0.18);
+}
+[data-theme='light'][data-accent-shade='deep-orange'] {
+  --accent: #C2410C;
+  --accent-hover: #9A3412;
+  --accent-soft: rgba(194, 65, 12, 0.14);
+}
+
+body {
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+}
+
+select,
+select option {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+}
+
+/* Ensure form controls & tables inherit theme cleanly */
+input, select, textarea {
+  background-color: var(--bg-card);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* Yellow primary buttons always use dark #171717 ink for high WCAG contrast */
+.bg-accent.text-white {
+  color: var(--accent-ink);
+}
+[data-theme='dark'] .bg-surface-main {
+  background-color: var(--bg-main);
 }
 
 /* ---------- Ripple (click feedback, spec section 3) ---------- */
@@ -71,6 +189,9 @@
   inset: 0;
   transition: transform 320ms var(--ease-ubuntu), opacity 320ms var(--ease-ubuntu);
   will-change: transform, opacity;
+}
+.route-layer > div {
+  zoom: var(--content-scale, 1);
 }
 .route-layer--entering {
   transform: translateX(100%);
@@ -235,4 +356,39 @@ details[open] > summary .settings-chevron { transform: rotate(180deg); }
    from jittering horizontally as digits change (Phase 3+). */
 .font-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* White calendar/time picker icons in dark theme (Chromium native dark scheme renders white icons) */
+:root[data-theme='dark'] input[type='date'],
+:root[data-theme='dark'] input[type='time'],
+:root[data-theme='dark'] input[type='datetime-local'] {
+  color-scheme: dark;
+}
+:root[data-theme='dark'] input[type='date']::-webkit-calendar-picker-indicator,
+:root[data-theme='dark'] input[type='time']::-webkit-calendar-picker-indicator,
+:root[data-theme='dark'] input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  opacity: 0.92;
+  cursor: pointer;
+}
+
+/* Dark-mode black-toned scrollbars across the entire POS (light mode stays default) */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  scrollbar-color: #2c2c2c #0b0b0b;
+  scrollbar-width: thin;
+}
+:root[data-theme='dark'] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:root[data-theme='dark'] ::-webkit-scrollbar-track {
+  background: #0b0b0b;
+}
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: #282828;
+  border-radius: 9999px;
+  border: 2px solid #0b0b0b;
+}
+:root[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: #3a3a3a;
 }
