@@ -17,7 +17,6 @@ import {
   setThemeTone,
   setAccentShade,
   setDefaultUiSize,
-  setUiLang,
   resetAllPrefs,
 } from '../shell/uiPrefs.js';
 
@@ -209,12 +208,12 @@ export function renderSettings() {
         <div class="flex flex-col gap-2">
           <div class="flex flex-wrap items-baseline justify-between gap-2">
             <span class="text-sm font-medium text-ink-secondary">Default UI Size</span>
-            <span class="text-xs text-ink-muted">Works together with the top-bar Customize sliders</span>
+            <span class="text-xs text-ink-muted">Large is recommended. You can also change it from the top bar (sliders icon)</span>
           </div>
           <div class="grid grid-cols-3 gap-2.5 sm:max-w-md">
             ${optBtn('size', 'small', 'Small', p.defaultUiSize === 'small')}
             ${optBtn('size', 'medium', 'Medium', p.defaultUiSize === 'medium')}
-            ${optBtn('size', 'large', 'Large', p.defaultUiSize === 'large')}
+            ${optBtn('size', 'large', 'Large (best)', p.defaultUiSize === 'large')}
           </div>
         </div>
 
@@ -227,17 +226,6 @@ export function renderSettings() {
           </div>
           <input type="range" id="app-theme-tone" min="0" max="100" step="5" value="${p.themeTone ?? 20}"
             class="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-surface-raised accent-accent sm:max-w-md" />
-        </div>
-
-        <div class="flex flex-col gap-2">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <span class="text-sm font-medium text-ink-secondary">Display Language</span>
-            <span class="text-xs text-ink-muted">Changes labels across the whole app</span>
-          </div>
-          <div class="grid grid-cols-2 gap-2.5 sm:max-w-sm">
-            ${optBtn('lang', 'en', 'English', p.uiLang !== 'ur')}
-            ${optBtn('lang', 'ur', 'Roman Urdu — رومن اردو', p.uiLang === 'ur')}
-          </div>
         </div>
 
         <div class="flex justify-end border-t border-border pt-3">
@@ -256,7 +244,6 @@ export function renderSettings() {
         if (appGroup === 'theme') setThemeMode(appVal);
         else if (appGroup === 'shade') setAccentShade(appVal);
         else if (appGroup === 'size') setDefaultUiSize(appVal);
-        else if (appGroup === 'lang') setUiLang(appVal);
         renderAppearanceCard();
       });
     });

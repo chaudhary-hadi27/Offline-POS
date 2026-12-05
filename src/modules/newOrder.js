@@ -5,6 +5,7 @@ import { iconMarkup } from '../shell/icons.js';
 import { attachRipple, attachRippleAll } from '../shell/ripple.js';
 import { toaster } from '../shell/toast.js';
 import { printAndNotify } from './shared/printReceipt.js';
+import { openPaymentPopup } from './shared/paymentPopup.js';
 import { hydrateItemImages } from './shared/imageCache.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
 import { validateDiscount, itemDiscountAmount, orderDiscountAmount } from '../shell/discount.js';
@@ -1429,7 +1430,28 @@ export function renderNewOrder() {
     renderList();
   }
 
+  let placingOrder = false;
+
+  /** Validates, then places the order through the single payment popup
+   *  (opened inside placeOrder). The order is saved from placeOrder after
+   *  the popup confirms. */
   async function submitOrder() {
+    if (placingOrder || cart.length === 0) return;
+    const customerAddress = root.querySelector('[name="customerAddress"]')?.value.trim() || null;
+    if (orderType === 'Delivery' && !customerAddress) {
+      toaster.error('Delivery address is required for delivery orders.');
+      return;
+    }
+    placingOrder = true;
+    try {
+      await placeOrder();
+    } finally {
+      placingOrder = false;
+    }
+  }
+
+  /** Saves the order. Returns true on success, false on failure (error already toasted). */
+  async function placeOrder() {
     const submitBtn = root.querySelector('#submit-order-btn');
     const customerName = root.querySelector('[name="customerName"]')?.value.trim() || null;
     const customerPhone = root.querySelector('[name="customerPhone"]')?.value.trim() || null;
@@ -1439,6 +1461,19 @@ export function renderNewOrder() {
       toaster.error('Delivery address is required for delivery orders.');
       return;
     }
+
+    // One quick popup: change quantities, note the cash given / change returned, pick receipt copies.
+    // Enter = exact payment with the default copies.
+    const acct = accounts.find((a) => Number(a.id) === Number(selectedAccountId));
+    const settingsNow = await posApi.settings.getAll().catch(() => ({}));
+    const pay = await openPaymentPopup({
+      getLines: () => cart,
+      setQty: (key, qty) => setQuantity(key, qty),
+      getTotal: () => computeTotals().total,
+      isCash: !acct || acct.type === 'cash',
+      defaultCopies: settingsNow.default_print_copies ?? 1,
+    });
+    if (!pay) return;
 
     submitBtn.disabled = true;
     submitBtn.textContent = 'Submitting...';
@@ -1469,6 +1504,10 @@ export function renderNewOrder() {
         discountType: orderDiscountType,
         discountValue: orderDiscountValue,
         paymentAccountId: selectedAccountId,
+        cashReceived: pay.cashReceived,
+        changeReturned: pay.changeReturned,
+        receivedNotes: pay.receivedNotes,
+        returnedNotes: pay.returnedNotes,
         lines: cart.map((l) => ({
           itemId: l.itemId,
           name: l.name,
@@ -1497,7 +1536,7 @@ export function renderNewOrder() {
       renderCart();
       toaster.success(`Order #${order.id} submitted — ${money(order.total)}`);
 
-      await printAndNotify(order.id, { silent: true });
+      if (pay.copies > 0) await printAndNotify(order.id, { silent: true, copies: pay.copies });
     } catch (err) {
       toaster.error(err.message);
     } finally {

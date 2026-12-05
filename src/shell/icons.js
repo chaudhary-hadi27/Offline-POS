@@ -72,6 +72,7 @@ export const icons = {
     <rect x="4.5" y="8" width="15" height="8" rx="1.5" />
     <path d="M7 14.5h10V21H7z" />
   `),
+  bell: base(`<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />`),
   chevronRight: base(`<path d="M9 5l7 7-7 7" />`),
   chevronLeft: base(`<path d="M15 5l-7 7 7 7" />`),
   sparkles: base(`<path d="M12 3l1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8L12 3z" /><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />`),

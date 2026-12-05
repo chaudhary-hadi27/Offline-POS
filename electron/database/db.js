@@ -280,6 +280,40 @@ function runMigrations(db) {
       created_at  TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  // --- Cash & Sales page (replaces Admin Hub) ---------------------------------
+  // "Missed entry" orders created from the Cash & Sales page are tagged so they
+  // can always be told apart from orders punched at the counter.
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  if (!orderCols.includes('entry_source')) {
+    db.exec('ALTER TABLE orders ADD COLUMN entry_source TEXT');
+  }
+
+  // Cash handed over by the customer and the change given back (Complete Order popup).
+  for (const col of ['cash_received REAL', 'change_returned REAL', 'received_notes TEXT', 'returned_notes TEXT']) {
+    if (!orderCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE orders ADD COLUMN ${col}`);
+  }
+
+  const cashDayCols = db.prepare('PRAGMA table_info(cash_days)').all().map((c) => c.name);
+  if (!cashDayCols.includes('expected_at_close')) {
+    db.exec('ALTER TABLE cash_days ADD COLUMN expected_at_close REAL');
+  }
+
+  // One-time carry-over: if the old Accounts module held petty cash, keep that
+  // balance as the opening balance of the new petty cash ledger. The old
+  // tables are NEVER dropped, so no customer data is lost on upgrade.
+  const hasPetty = db.prepare('SELECT COUNT(*) AS n FROM petty_entries').get().n;
+  if (!hasPetty) {
+    const legacy = db
+      .prepare(`SELECT COALESCE(SUM(current_balance), 0) AS bal FROM accounts WHERE is_petty = 1 AND is_active = 1`)
+      .get();
+    if (legacy && Number(legacy.bal) > 0) {
+      db.prepare(
+        `INSERT INTO petty_entries (kind, amount, category, note, business_date)
+         VALUES ('opening', ?, 'Opening Balance', 'Carried over from previous system', date('now', 'localtime'))`
+      ).run(Number(legacy.bal));
+    }
+  }
 }
 
 function getDb() {

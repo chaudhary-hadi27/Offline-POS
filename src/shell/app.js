@@ -11,6 +11,9 @@ import { posApi } from './posApi.js';
 import { toaster } from './toast.js';
 import { createCampaignBanner } from './campaignBanner.js';
 import { createTopBar } from './topBar.js';
+import { createNotificationBanner } from './notificationBanner.js';
+import { startNotifications } from './notifications.js';
+import { setIntent } from './navIntent.js';
 import { applyCssVars } from './uiPrefs.js';
 
 function applyPersistedTheme() {
@@ -53,7 +56,17 @@ export function mountApp(root) {
     onRequestOpen: () => sheet.open(shellStore.get().route),
   });
 
-  shell.appendChild(createTopBar({ onNavigate: (id) => router.navigate(id), onVoice: () => voiceAssistant.open() }).el);
+  // A notification opens the right page AND tells it what to do (open the count box, etc.).
+  const actOnNotification = (n) => {
+    const { route, intent } = n.action || {};
+    if (!route) return;
+    if (intent) setIntent(route, intent);
+    router.navigate(route);
+  };
+  const topBar = createTopBar({ onNavigate: (id) => router.navigate(id), onVoice: () => voiceAssistant.open(), onNotificationAction: actOnNotification });
+  const notificationBanner = createNotificationBanner({ onAct: actOnNotification, onMore: () => document.getElementById('tb-bell-btn')?.click() });
+  shell.appendChild(topBar.el);
+  shell.appendChild(notificationBanner.el);
   shell.appendChild(campaignBanner.el);
   shell.appendChild(router.el);
   shell.appendChild(shortcutBar.el);
@@ -112,6 +125,7 @@ export function mountApp(root) {
   applyPersistedTheme();
   watchBackupHealth();
   campaignBanner.check();
+  startNotifications();
 
   // Select whole numeric value on focus so typing replaces "0" cleanly instead of prepending.
   document.addEventListener('focusin', (e) => {
@@ -132,7 +146,7 @@ export function mountApp(root) {
     '1': 'new-order',
     '2': 'order-history',
     '3': 'menu-setup',
-    '4': 'admin-hub',
+    '4': 'business',
     '5': 'settings',
     'h': 'dashboard',
     'H': 'dashboard',

@@ -1161,134 +1161,155 @@ function createMock() {
     })(),
 
     accounts: (() => {
-      const accts = [{ id: 1, name: 'Cash in Hand', type: 'cash', opening_balance: 0, current_balance: 0, is_default: 1, is_active: 1, created_at: nowIso() }];
-      const txns = [];
-      let nextAcctId = 2;
-      let nextTxnId = 1;
+      const list = [
+        { id: 1, name: 'Cash in Hand', type: 'cash', opening_balance: 0, current_balance: 0, is_default: 1, is_active: 1, is_petty: 0, created_at: nowIso() },
+        { id: 2, name: 'JazzCash', type: 'wallet', opening_balance: 0, current_balance: 0, is_default: 0, is_active: 1, is_petty: 0, created_at: nowIso() },
+      ];
+      let nextAcct = 3;
       return {
-        async list() { return accts.filter((a) => a.is_active !== 0).map((a) => ({ ...a })); },
-        async create({ name, type, openingBalance = 0, isPetty = false }) {
-          const bal = +(Number(openingBalance) || 0).toFixed(2);
-          const a = { id: nextAcctId++, name, type, opening_balance: bal, current_balance: bal, is_default: 0, is_petty: isPetty ? 1 : 0, is_active: 1, created_at: nowIso() };
-          accts.push(a);
-          return { ...a };
+        async list() { return list.filter((a) => a.is_active).map((a) => ({ ...a })); },
+        async summary() { return { accounts: list.filter((a) => a.is_active).map((a) => ({ id: a.id, name: a.name, type: a.type, is_default: a.is_default, received: a.id === 1 ? 36500 : 18900, orders: a.id === 1 ? 38 : 14 })) }; },
+        async create({ name, type }) {
+          const n = String(name || '').trim();
+          if (!n) throw new Error('Account name is required.');
+          if (list.some((a) => a.is_active && a.name.toLowerCase() === n.toLowerCase())) throw new Error(`Account "${n}" already exists.`);
+          const row = { id: nextAcct++, name: n, type, opening_balance: 0, current_balance: 0, is_default: 0, is_active: 1, is_petty: 0, created_at: nowIso() };
+          list.push(row);
+          return row;
         },
-        async rename({ id, name }) {
-          const a = accts.find((x) => x.id === Number(id) && x.is_active !== 0);
-          if (!a) throw new Error('Account not found');
-          a.name = String(name || '').trim();
-          return { ...a };
-        },
-        async delete({ id, mode = 'transfer', transferToAccountId = null }) {
-          const a = accts.find((x) => x.id === Number(id) && x.is_active !== 0);
-          if (!a) throw new Error('Account not found');
-          if (a.is_default) throw new Error('Default Cash in Hand cannot be deleted');
-          if (Math.abs(a.current_balance) > 0.001 && mode === 'transfer') {
-            const t = accts.find((x) => x.id === Number(transferToAccountId) && x.is_active !== 0);
-            if (!t) throw new Error('Target account not found');
-            t.current_balance = +(t.current_balance + a.current_balance).toFixed(2);
-          }
-          a.current_balance = 0;
-          a.is_active = 0;
-          return { deleted: true, id };
-        },
-        async cashIn({ accountId, amount, description }) {
-          const a = accts.find((x) => x.id === Number(accountId));
-          if (!a) throw new Error('Account not found');
-          a.current_balance = +(a.current_balance + Number(amount)).toFixed(2);
-          const t = { id: nextTxnId++, account_id: a.id, account_name: a.name, txn_type: 'cash_in', amount: Number(amount), direction: 'in', balance_after: a.current_balance, description, created_at: nowIso() };
-          txns.unshift(t);
-          return { transaction: t, account: { ...a } };
-        },
-        async cashOut({ accountId, amount, description }) {
-          const a = accts.find((x) => x.id === Number(accountId));
-          if (!a) throw new Error('Account not found');
-          a.current_balance = +(a.current_balance - Number(amount)).toFixed(2);
-          const t = { id: nextTxnId++, account_id: a.id, account_name: a.name, txn_type: 'cash_out', amount: Number(amount), direction: 'out', balance_after: a.current_balance, description, created_at: nowIso() };
-          txns.unshift(t);
-          return { transaction: t, account: { ...a } };
-        },
-        async transfer({ fromAccountId, toAccountId, amount, description }) {
-          const from = accts.find((x) => x.id === Number(fromAccountId));
-          const to = accts.find((x) => x.id === Number(toAccountId));
-          if (!from || !to) throw new Error('Account not found');
-          from.current_balance = +(from.current_balance - Number(amount)).toFixed(2);
-          to.current_balance = +(to.current_balance + Number(amount)).toFixed(2);
-          txns.unshift({ id: nextTxnId++, account_id: to.id, account_name: to.name, txn_type: 'transfer_in', amount: Number(amount), direction: 'in', balance_after: to.current_balance, description, created_at: nowIso() });
-          txns.unshift({ id: nextTxnId++, account_id: from.id, account_name: from.name, txn_type: 'transfer_out', amount: Number(amount), direction: 'out', balance_after: from.current_balance, description, created_at: nowIso() });
+        async rename({ id, name }) { const a = list.find((x) => x.id === id); if (a) a.name = String(name).trim() || a.name; return a; },
+        async setDefault({ id }) { list.forEach((a) => { a.is_default = a.id === id ? 1 : 0; }); return list.find((a) => a.id === id); },
+        async archive({ id }) {
+          const a = list.find((x) => x.id === id);
+          if (a?.is_default) throw new Error('Make another account the default first, then remove this one.');
+          if (a) a.is_active = 0;
           return { ok: true };
         },
-        async listTransactions() { return txns.slice(); },
-        async reconcile(p) { return { id: 1, ...p, expected_cash: 0, difference: p.countedCash || 0, created_at: nowIso() }; },
-        async listReconciliations() { return []; },
       };
     })(),
 
-    inventory: {
-      async list() { return []; },
-      async listCategories() { return ['General', 'Beverages', 'Raw Material', 'Packaging']; },
-      async addCategory(c) { return { category: c }; },
-      async renameCategory() { return { renamed: 0 }; },
-      async deleteCategory() { return { updated: 0 }; },
-      async create(p) { return { id: 1, ...p, current_qty: p.openingQty || 0, avg_cost: 0, stock_value: 0, gross_profit: 0 }; },
-      async update(id, p) { return { id, ...p }; },
-      async deleteItem(id) { return { deleted: true, id }; },
-      async purchase() { return {}; },
-      async purchaseBatch(p) { return { purchaseIds: [1], grandTotal: 0, paidAmount: p.paidAmount || 0, remaining: 0, status: 'PAID' }; },
-      async adjust() { return {}; },
-      async listMovements() { return []; },
-      async listPurchases() { return []; },
-      async reinvestmentSummary() { return { items: [], totals: { initialInvestment: 0, totalPurchasedCost: 0, salesRevenue: 0, cogs: 0, grossProfit: 0, reinvestedAmount: 0, remainingInventoryValue: 0 }, accounts: [], funds: [], reservedFundsTotal: 0, totalCashAndBank: 0, availableFunds: 0 }; },
-      async setMenuLink() { return { linked: false }; },
-      async listMenuLinks() { return []; },
-      async listFunds() { return []; },
-      async createFund(p) { return { id: 1, ...p, balance: 0, allocated_total: 0, spent_total: 0 }; },
-      async deleteFund(id) { return { deleted: true, id }; },
-      async allocateFund() { return {}; },
-      async transferFunds() { return {}; },
-      async releaseFund() { return {}; },
-      async listFundTxns() { return []; },
-    },
-
-    expenses: {
-      async record(p) { return { id: 1, ...p, status: 'ACTIVE', payment_status: p.paymentMode === 'credit' ? 'UNPAID' : p.paymentMode === 'partial' ? 'PARTIAL' : 'PAID', paid_amount: p.paymentMode === 'credit' ? 0 : p.paidAmount || p.amount }; },
-      async reverse(id) { return { id, status: 'REVERSED' }; },
-      async payCredit({ expenseId }) { return { id: expenseId, payment_status: 'PAID' }; },
-      async list() { return []; },
-      async listCategories() { return ['Rent', 'Electricity', 'Gas', 'Internet', 'Salaries', 'Fuel', 'Repairs', 'Marketing', 'Cleaning', 'Miscellaneous']; },
-      async addCategory(c) { return { category: c }; },
-      async renameCategory() { return { renamed: 0 }; },
-      async deleteCategory() { return { updated: 0 }; },
-      async listStaff() { return []; },
-      async createStaff(p) { return { id: Date.now(), ...p, paid_this_month: 0, remaining_this_month: p.monthlySalary || 0 }; },
-      async deleteStaff(id) { return { deleted: true, id }; },
-      async deductStaff() { return {}; },
-      async payStaffSalary() { return {}; },
-    },
-
-    suppliers: {
-      async list() { return []; },
-      async create(p) { return { id: 1, ...p, outstanding_balance: 0, advance_balance: 0 }; },
-      async delete(id) { return { deleted: true, id }; },
-      async getLedger() { return { supplier: { id: 1, name: '', outstanding_balance: 0, advance_balance: 0 }, totalPurchases: 0, totalPayments: 0, totalReturns: 0, outstandingBalance: 0, advanceBalance: 0, purchases: [], payables: [], payments: [], returns: [] }; },
-      async recordAdvance() { return {}; },
-      async returnStock() { return {}; },
-    },
-
-    payables: {
-      async list() { return []; },
-      async pay() { return {}; },
-      async listPayments() { return []; },
-    },
-
-    reports: {
-      async getProfitAndLoss() {
-        return { orderCount: 0, grossSales: 0, totalDiscounts: 0, netRevenue: 0, totalTax: 0, totalDelivery: 0, totalCollected: 0, cogs: 0, grossProfit: 0, totalExpenses: 0, netProfit: 0, expensesByCategory: [], dailySales: [], dailyExpenses: [], accounts: [], cashInHand: 0, pettyCashBalance: 0, totalCashAndBank: 0, reservedFundsTotal: 0, availableFundsTotal: 0, unpaidBillsCount: 0, unpaidBillsTotal: 0, openPayablesCount: 0, totalOutstandingPayables: 0, inventoryItemCount: 0, inventoryValuation: 0, lowStockCount: 0 };
-      },
-      async getAlertsAndLeakage() {
-        return { voidedOrders: [], highDiscounts: [], cashVariances: [], stockAdjustments: [], staffDue: [], unpaidSuppliers: [], unpaidExpenses: [], lowStockItems: [] };
-      },
-    },
+    // Browser-preview version of the Cash & Sales API (electron/database/repositories/businessCash.js).
+    // Simple in-memory numbers so the page can be designed and clicked through with `npm run dev`.
+    business: (() => {
+      const pad2 = (n) => String(n).padStart(2, '0');
+      const key = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const todayKey = () => key(new Date());
+      const days = {};
+      const petty = [{ id: 1, kind: 'opening', amount: 2000, category: 'Opening Balance', note: null, paid_to: null, business_date: todayKey(), at: nowIso(), voided_at: null }];
+      let nextId = 2;
+      const CATS = [
+        { category: 'Burgers', qty: 41, sales: 18240 },
+        { category: 'Pizza', qty: 18, sales: 24300 },
+        { category: 'Beverages', qty: 67, sales: 7160 },
+        { category: 'French Fries', qty: 29, sales: 5700 },
+        { category: 'Shawarma', qty: 0, sales: 0 },
+      ];
+      const ITEMS = {
+        Beverages: [['Regular Drink', 30, 90], ['1.5 Ltr Drink', 14, 220], ['Water Bottle (500ml)', 23, 60]],
+        Burgers: [['Zinger Burger', 22, 450], ['Chief Burger', 12, 520], ['Patty Burger', 7, 300]],
+        Pizza: [['Malai Boti (M)', 9, 1200], ['Pepperoni (L)', 9, 1500]],
+        'French Fries': [['Regular Fries', 20, 150], ['Large Fries', 9, 300]],
+        Shawarma: [],
+      };
+      const balance = () => petty.filter((p) => !p.voided_at).reduce((s, p) => s + (p.kind === 'opening' || p.kind === 'topup' ? p.amount : p.kind === 'spend' || p.kind === 'return' ? -p.amount : 0), 0);
+      const moves = () => {
+        const live = petty.filter((p) => !p.voided_at);
+        const sum = (k) => live.filter((p) => p.kind === k).reduce((s, p) => s + p.amount, 0);
+        return { toPetty: sum('topup'), fromPetty: sum('return'), directSpend: sum('till_spend') };
+      };
+      const day = (k) => {
+        const d = days[k] || {};
+        const m = moves();
+        const cashSales = 36500;
+        const opening = d.opening ?? 5000;
+        const expected = opening + cashSales - m.toPetty + m.fromPetty - m.directSpend;
+        const counted = d.counted ?? null;
+        return { date: k, openingSet: d.opening != null, suggestedOpening: 5000, opening, ...m, orders: 52, totalSales: 59800, cashSales, expected, counted, difference: counted == null ? null : counted - expected, reason: d.reason || null, note: d.note || null, closedAt: d.closedAt || null };
+      };
+      const pettySummary = () => {
+        const live = petty.filter((p) => !p.voided_at);
+        const sum = (k) => live.filter((p) => p.kind === k).reduce((s, p) => s + p.amount, 0);
+        return { topups: sum('topup'), spent: sum('spend') + sum('till_spend'), spentFromPetty: sum('spend'), spentFromBox: sum('till_spend'), returned: sum('return'), topCategories: [...new Set(live.filter((p) => p.kind === 'spend' || p.kind === 'till_spend').map((p) => p.category))].slice(0, 3), balance: balance(), balanceNow: balance() };
+      };
+      return {
+        async overview({ from, to, category } = {}) {
+          const f = from || todayKey();
+          const t2 = to || f;
+          const mult = f === t2 ? 1 : 5;
+          const cats = CATS.map((c) => ({ ...c, qty: c.qty * mult, sales: c.sales * mult })).sort((a, b) => b.sales - a.sales);
+          const active = category && cats.some((c) => c.category === category) ? category : null;
+          const d = day(f);
+          const total = cats.reduce((s, c) => s + c.sales, 0);
+          const points = f === t2
+            ? ['3p', '4p', '5p', '6p', '7p', '8p', '9p', '10p', '11p', '12a', '1a', '2a'].map((label, i) => ({ label, value: [800, 1200, 900, 2400, 3900, 4600, 3300, 2100, 1500, 700, 300, 100][i] }))
+            : [0, 1, 2, 3, 4].map((i) => ({ label: `0${i + 1}/12`, key: `2026-12-0${i + 1}`, value: 6000 + i * 900 }));
+          return {
+            range: { from: f, to: t2, startMin: 900 },
+            currentBusinessDate: todayKey(),
+            sales: { orders: 52 * mult, total, gross: total, discounts: 0, tax: 0, delivery: 0, cash: d.cashSales * mult, other: total - d.cashSales * mult, itemsSold: cats.reduce((s, c) => s + c.qty, 0) },
+            categories: cats,
+            activeCategory: active,
+            series: { unit: f === t2 ? 'hour' : 'day', points },
+            cashBox: { isSingleDay: f === t2, opening: d.opening, openingSet: d.openingSet, suggestedOpening: 5000, suggestedEstimated: false, suggestedFrom: null, changedAfterCount: false, expected: d.expected, counted: d.counted, difference: d.difference, unclosedDays: d.counted == null ? 1 : 0, cashSales: d.cashSales, toPetty: d.toPetty, fromPetty: d.fromPetty, directSpend: d.directSpend, reason: d.reason, note: d.note, pendingDays: ['2026-12-02'] },
+            petty: pettySummary(),
+          };
+        },
+        async categoryDetail({ category }) {
+          const rows = (ITEMS[category] || []).map(([name, qty, price]) => ({ name, qty, orders: Math.ceil(qty / 2), sales: qty * price, avgPrice: price }));
+          return { category, totalQty: rows.reduce((s, r) => s + r.qty, 0), totalSales: rows.reduce((s, r) => s + r.sales, 0), items: rows, recent: rows.slice(0, 5).map((r, i) => ({ orderId: 100 - i, at: nowIso().replace('T', ' ').slice(0, 19), name: r.name, qty: 2, amount: r.avgPrice * 2 })) };
+        },
+        async listPetty({ kind = 'all', search = '' } = {}) {
+          let rows = petty.filter((p) => p.kind !== 'opening').slice().reverse();
+          if (kind !== 'all') rows = rows.filter((p) => p.kind === kind);
+          if (search) rows = rows.filter((p) => `${p.note || ''} ${p.category || ''}`.toLowerCase().includes(String(search).toLowerCase()));
+          return { rows, total: rows.length, page: 1, pageSize: 30, categories: [...new Set(petty.map((p) => p.category).filter(Boolean))], summary: pettySummary() };
+        },
+        async addPetty({ kind, amount, category, note, paidTo }) {
+          const amt = Number(amount);
+          if (!(amt > 0)) throw new Error('Amount must be greater than zero.');
+          if ((kind === 'spend' || kind === 'return') && amt > balance()) throw new Error(`Petty cash only has Rs ${balance().toLocaleString('en-PK')}. Top it up first, or choose "From Cash Box".`);
+          const row = { id: nextId++, kind, amount: amt, category: category || 'Other', note: note || null, paid_to: paidTo || null, business_date: todayKey(), at: nowIso().replace('T', ' ').slice(0, 19), voided_at: null };
+          petty.push(row);
+          return row;
+        },
+        async voidPetty({ id, reason }) {
+          const row = petty.find((p) => p.id === Number(id));
+          if (!row) throw new Error('Entry not found.');
+          if (!String(reason || '').trim()) throw new Error('Please write why this entry is being cancelled.');
+          row.voided_at = nowIso();
+          row.void_reason = reason;
+          return { ok: true, affectsCountedDay: false };
+        },
+        async setOpening({ date, amount }) { days[date || todayKey()] = { ...(days[date || todayKey()] || {}), opening: Number(amount) }; return day(date || todayKey()); },
+        async closeDay({ date, counted, reason, note }) { const k = date || todayKey(); days[k] = { ...(days[k] || {}), counted: Number(counted), reason, note, closedAt: nowIso() }; return day(k); },
+        async reopenDay({ date }) { const k = date || todayKey(); if (days[k]) days[k].counted = null; return day(k); },
+        async listDays() { return [day(todayKey())]; },
+        async createMissingOrder() { return { order: { id: nextId++ }, day: day(todayKey()) }; },
+        async exportData({ from, to }) { return { range: { from: from || todayKey(), to: to || todayKey() }, overview: await this.overview({ from, to }), days: [day(todayKey())], petty: petty.filter((p) => p.kind !== 'opening'), items: Object.entries(ITEMS).flatMap(([category, rows]) => rows.map(([name, qty, price]) => ({ category, name, qty, sales: qty * price }))) }; },
+        async items() {
+          const rows = Object.entries(ITEMS).flatMap(([category, list]) => list.map(([name, qty, price]) => ({ key: `i${name}`, name, category, qty, sales: qty * price })));
+          Object.keys(ITEMS).forEach((category) => { if (!ITEMS[category].length) rows.push({ key: `i${category}`, name: `${category} Special`, category, qty: 0, sales: 0 }); });
+          return { items: rows.sort((a, b) => b.sales - a.sales) };
+        },
+        async sales({ page = 1 } = {}) {
+          const rows = [
+            { id: 52, at: nowIso().replace('T', ' ').slice(0, 19), total: 1200, items: 2, account: 'Cash in Hand', accountType: 'cash', missed: false, cashReceived: 5000, changeReturned: 3800, receivedNotes: { 5000: 1 }, returnedNotes: { 1000: 3, 500: 1, 100: 3 } },
+            { id: 51, at: nowIso().replace('T', ' ').slice(0, 19), total: 700, items: 1, account: 'JazzCash', accountType: 'wallet', missed: false, cashReceived: null, changeReturned: null, receivedNotes: null, returnedNotes: null },
+            { id: 50, at: nowIso().replace('T', ' ').slice(0, 19), total: 450, items: 1, account: 'Cash in Hand', accountType: 'cash', missed: true, cashReceived: 500, changeReturned: 0, receivedNotes: { 500: 1 }, returnedNotes: null },
+          ];
+          return { summary: { orders: 3, totalSales: 2350, withCash: 2, cashReceived: 5500, changeReturned: 3800, notReturned: 50, notesReceived: [{ denom: 5000, count: 1 }, { denom: 500, count: 1 }], notesReturned: [{ denom: 1000, count: 3 }, { denom: 500, count: 1 }, { denom: 100, count: 3 }] }, rows, total: 3, page, pageSize: 40 };
+        },
+        async alerts() {
+          const out = [
+            { id: 'uncounted:2026-12-02:1', level: 'important', title: 'A past day was not counted', hint: 'Cash was not counted for 02/12. Tap to fix.', action: { route: 'business', intent: 'days' } },
+          ];
+          if (!days[todayKey()]?.opening) out.push({ id: `opening:${todayKey()}`, level: 'important', title: "Confirm today's opening cash", hint: 'Suggested 5,000. Tap to confirm.', action: { route: 'business', intent: 'opening' } });
+          if (balance() < 500) out.push({ id: `petty-low:${todayKey()}`, level: 'info', title: 'Petty cash is low', hint: 'Only Rs 400 left. Top it up.', action: { route: 'business', intent: 'petty-topup' } });
+          return out;
+        },
+        async menuItems() { return Object.entries(ITEMS).flatMap(([category, rows], ci) => rows.map(([name, , price], i) => ({ id: ci * 10 + i + 1, name, category, price, name_urdu: null }))); },
+      };
+    })(),
 
     audit: {
       async list() { return []; },

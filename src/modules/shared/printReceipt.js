@@ -126,7 +126,9 @@ function openPrintingConsole(orderId, { printerName, defaultCopies, html }) {
  * pre-filled from Settings. Otherwise prints directly (or opens the OS
  * system print dialog when no printer is configured).
  */
-export async function printAndNotify(orderId, { silent = false, skipConsole = false } = {}) {
+export async function printAndNotify(orderId, { silent = false, skipConsole = false, copies = null } = {}) {
+  // The Complete Order popup already chose the number of copies: print straight away.
+  if (copies != null) return sendPrint(orderId, clampCopies(copies), silent);
   let settings = {};
   try {
     settings = await posApi.settings.getAll();

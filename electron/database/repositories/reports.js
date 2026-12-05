@@ -89,6 +89,38 @@ function getProfitAndLoss({ startDate, endDate }) {
     )
     .all({ startYmd, endYmd });
 
+  // Cash & Sales petty cash spends count as operating expenses too (the old
+  // `expenses` table is kept for history but no longer receives new rows).
+  const pettyByCat = db
+    .prepare(
+      `SELECT COALESCE(category, 'Other') AS category, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total
+         FROM petty_entries
+        WHERE voided_at IS NULL AND kind IN ('spend', 'till_spend')
+          AND business_date >= @startYmd AND business_date <= @endYmd
+        GROUP BY category`
+    )
+    .all({ startYmd, endYmd });
+  const pettyByDay = db
+    .prepare(
+      `SELECT business_date AS day, COALESCE(SUM(amount), 0) AS expenses
+         FROM petty_entries
+        WHERE voided_at IS NULL AND kind IN ('spend', 'till_spend')
+          AND business_date >= @startYmd AND business_date <= @endYmd
+        GROUP BY business_date`
+    )
+    .all({ startYmd, endYmd });
+  for (const r of pettyByCat) {
+    const hit = expensesByCategory.find((e) => e.category === r.category);
+    if (hit) { hit.count += r.count; hit.total += r.total; } else expensesByCategory.push({ ...r });
+    expRow.total_expenses += r.total;
+  }
+  expensesByCategory.sort((a, b) => b.total - a.total);
+  for (const r of pettyByDay) {
+    const hit = dailyExpenses.find((d) => d.day === r.day);
+    if (hit) hit.expenses += r.expenses; else dailyExpenses.push({ ...r });
+  }
+  dailyExpenses.sort((a, b) => (a.day < b.day ? -1 : 1));
+
   const netRevenue = +Number(salesRow.net_revenue || 0).toFixed(2);
   const cogs = +Number(cogsRow.cogs || 0).toFixed(2);
   const grossProfit = +(netRevenue - cogs).toFixed(2);
@@ -177,97 +209,4 @@ function getProfitAndLoss({ startDate, endDate }) {
   };
 }
 
-function getAlertsAndLeakage({ startDate, endDate } = {}) {
-  const db = getDb();
-  const { listStaff } = require('./expenses');
-  const { listSuppliers } = require('./suppliers');
-
-  const now = new Date();
-  const defaultEnd = now.toISOString().slice(0, 19).replace('T', ' ');
-  const defaultStart = new Date(now.getTime() - 29 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
-  const params = {
-    startDate: normalizeSqliteDt(startDate) || defaultStart,
-    endDate: normalizeSqliteDt(endDate) || defaultEnd,
-  };
-
-  const voidedOrders = db
-    .prepare(
-      `SELECT id, order_type, total, created_at, deleted_at, status
-       FROM orders
-       WHERE (status IN ('VOID', 'REFUNDED') OR deleted_at IS NOT NULL)
-         AND created_at >= @startDate AND created_at <= @endDate
-       ORDER BY id DESC LIMIT 50`
-    )
-    .all(params);
-
-  const highDiscounts = db
-    .prepare(
-      `SELECT id, subtotal, discount_amount, total, created_at
-       FROM orders
-       WHERE deleted_at IS NULL AND status = 'COMPLETED'
-         AND discount_amount > 0
-         AND (discount_amount >= 500 OR (subtotal > 0 AND (discount_amount / subtotal) >= 0.10))
-         AND created_at >= @startDate AND created_at <= @endDate
-       ORDER BY discount_amount DESC LIMIT 50`
-    )
-    .all(params);
-
-  let cashVariances = [];
-  try {
-    cashVariances = db
-      .prepare(
-        `SELECT r.id, a.name AS account_name, r.expected_balance, r.counted_balance, r.difference, r.notes, r.created_at
-         FROM cash_reconciliations r
-         LEFT JOIN accounts a ON a.id = r.account_id
-         WHERE ABS(r.difference) > 0.01
-           AND r.created_at >= @startDate AND r.created_at <= @endDate
-         ORDER BY r.id DESC LIMIT 30`
-      )
-      .all(params);
-  } catch {
-    cashVariances = [];
-  }
-
-  const stockAdjustments = db
-    .prepare(
-      `SELECT m.id, i.name AS item_name, i.unit, m.qty_change, m.total_value, m.notes, m.created_at
-       FROM inventory_movements m
-       JOIN inventory_items i ON i.id = m.inventory_item_id
-       WHERE m.movement_type = 'adjustment'
-         AND m.created_at >= @startDate AND m.created_at <= @endDate
-       ORDER BY m.id DESC LIMIT 30`
-    )
-    .all(params);
-
-  const staffDue = listStaff(now.toISOString().slice(0, 7)).filter((s) => s.is_due);
-  const unpaidSuppliers = listSuppliers().filter((s) => Number(s.outstanding_balance || 0) > 0);
-  const unpaidExpenses = db
-    .prepare(
-      `SELECT id, category, description, amount, paid_amount, expense_date
-       FROM expenses
-       WHERE status = 'ACTIVE' AND payment_status != 'PAID'
-       ORDER BY id DESC LIMIT 30`
-    )
-    .all();
-  const lowStockItems = db
-    .prepare(
-      `SELECT id, name, category, unit, current_qty, low_stock_threshold
-       FROM inventory_items
-       WHERE is_active = 1 AND current_qty <= low_stock_threshold
-       ORDER BY current_qty ASC LIMIT 50`
-    )
-    .all();
-
-  return {
-    voidedOrders,
-    highDiscounts,
-    cashVariances,
-    stockAdjustments,
-    staffDue,
-    unpaidSuppliers,
-    unpaidExpenses,
-    lowStockItems,
-  };
-}
-
-module.exports = { getProfitAndLoss, getAlertsAndLeakage };
+module.exports = { getProfitAndLoss };

@@ -162,7 +162,7 @@ export function createCommandPalette({ onNavigate }) {
 
   function updateFilter() {
     const query = input.value.trim();
-    filtered = MODULES.map((mod) => ({ mod, score: matchModule(query, mod) }))
+    filtered = MODULES.filter((m) => !m.dashboardOnly).map((mod) => ({ mod, score: matchModule(query, mod) }))
       .filter((r) => r.score >= 0)
       .sort((a, b) => b.score - a.score)
       .map((r) => r.mod);

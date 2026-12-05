@@ -9,15 +9,11 @@ import { renderMenuSetup } from '../modules/menuSetup.js';
 import { renderNewOrder } from '../modules/newOrder.js';
 import { renderOrderHistory } from '../modules/orderHistory.js';
 import { renderCustomers } from '../modules/customers.js';
-import { renderAnalytics } from '../modules/analytics.js';
 import { renderSettings } from '../modules/settings.js';
 import { renderWhatsappDeals } from '../modules/whatsappDeals.js';
-import { renderAccounts } from '../modules/accounts.js';
-import { renderInventory } from '../modules/inventory.js';
-import { renderExpenses } from '../modules/expenses.js';
-import { renderAdminHub } from '../modules/adminHub.js';
 import { renderSmartKodeAi } from '../modules/smartkodeAi.js';
-import { ADMIN_HUB_MODULE } from './dockPrefs.js';
+import { renderBusinessCash } from '../modules/businessCash.js';
+import { renderAccounts } from '../modules/accounts.js';
 
 // Real module renderers built so far. Anything not listed here falls
 // back to the placeholder (nothing should be missing by Phase 4's end).
@@ -26,11 +22,9 @@ const MODULE_RENDERERS = {
   'menu-setup': renderMenuSetup,
   'order-history': renderOrderHistory,
   customers: renderCustomers,
-  analytics: renderAnalytics,
-  'smartkode-ai': renderSmartKodeAi,
+  business: renderBusinessCash,
   accounts: renderAccounts,
-  inventory: renderInventory,
-  expenses: renderExpenses,
+  'smartkode-ai': renderSmartKodeAi,
   settings: renderSettings,
   'whatsapp-deals': renderWhatsappDeals,
 };
@@ -61,8 +55,8 @@ export function createRouter({ onRequestPalette, requireAccess }) {
 
   function buildContent(routeId) {
     if (routeId === 'dashboard') return renderDashboard({ onNavigate: handleNavigateRequest });
-    if (routeId === 'admin-hub') return renderAdminHub({ onNavigate: handleNavigateRequest });
     const renderer = MODULE_RENDERERS[routeId];
+    if (routeId === 'business') return renderer({ onNavigate: handleNavigateRequest });
     return renderer ? renderer() : renderModulePlaceholder(routeId);
   }
 
@@ -80,7 +74,7 @@ export function createRouter({ onRequestPalette, requireAccess }) {
     const current = shellStore.get().route;
     if (routeId === current) return;
 
-    const targetModule = routeId === 'admin-hub' ? ADMIN_HUB_MODULE : getModule(routeId);
+    const targetModule = getModule(routeId);
     if (targetModule?.secured) {
       if (!secureSessionActive) {
         const granted = await requireAccess();

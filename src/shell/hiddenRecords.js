@@ -4,7 +4,6 @@ import { posApi } from './posApi.js';
 import { iconMarkup } from './icons.js';
 import { attachRipple, attachRippleAll } from './ripple.js';
 import { renderOrderHistory } from '../modules/orderHistory.js';
-import { renderAnalytics } from '../modules/analytics.js';
 
 /**
  * The popup reached via Ctrl+K -> type "hide" -> Enter -> gatekeeper
@@ -61,21 +60,15 @@ export function createHiddenRecordsModal() {
           class="hr-tab-btn ripple-host rounded-lg px-3.5 py-2 text-sm font-medium transition-colors">
           <span class="inline-flex items-center gap-1.5"><span class="h-3.5 w-3.5">${iconMarkup('history')}</span> History</span>
         </button>
-        <button type="button" data-tab="reports"
-          class="hr-tab-btn ripple-host rounded-lg px-3.5 py-2 text-sm font-medium transition-colors">
-          <span class="inline-flex items-center gap-1.5"><span class="h-3.5 w-3.5">${iconMarkup('chart')}</span> Reports</span>
-        </button>
       </div>
     </header>
     <div id="hr-history-mount" class="flex flex-1 flex-col overflow-hidden"></div>
-    <div id="hr-reports-mount" class="hidden flex-1 flex-col overflow-hidden"></div>
   `;
   document.body.appendChild(overlay);
 
   const closeBtn = overlay.querySelector('.hr-close');
   const tabButtons = [...overlay.querySelectorAll('.hr-tab-btn')];
   const historyMount = overlay.querySelector('#hr-history-mount');
-  const reportsMount = overlay.querySelector('#hr-reports-mount');
   attachRipple(closeBtn);
   attachRippleAll(overlay, '.hr-tab-btn');
 
@@ -85,7 +78,6 @@ export function createHiddenRecordsModal() {
   // same freshness guarantee the router gives every normal navigation
   // to Order History / Analytics.
   let historyBuilt = false;
-  let reportsBuilt = false;
 
   function renderTabs() {
     tabButtons.forEach((btn) => {
@@ -97,8 +89,6 @@ export function createHiddenRecordsModal() {
     });
     historyMount.classList.toggle('hidden', activeTab !== 'history');
     historyMount.classList.toggle('flex', activeTab === 'history');
-    reportsMount.classList.toggle('hidden', activeTab !== 'reports');
-    reportsMount.classList.toggle('flex', activeTab === 'reports');
 
     if (activeTab === 'history' && !historyBuilt) {
       historyBuilt = true;
@@ -112,28 +102,6 @@ export function createHiddenRecordsModal() {
           // (live or soft-deleted); it sits behind the gatekeeper
           // password and a typed DELETE confirmation.
           allowHardDelete: true,
-          // The Reports tab is computed from these same rows, but it's
-          // mounted lazily and then cached for the lifetime of this
-          // popup (reportsBuilt). Without this invalidation, deleting
-          // records in History and switching to Reports would show
-          // totals that still counted the orders just destroyed -
-          // stale until the whole popup was closed and reopened.
-          // Tearing the mount down forces a fresh fetch on next view.
-          onRecordsDeleted: () => {
-            reportsMount.innerHTML = '';
-            reportsBuilt = false;
-            if (activeTab === 'reports') renderTabs();
-          },
-        })
-      );
-    }
-    if (activeTab === 'reports' && !reportsBuilt) {
-      reportsBuilt = true;
-      reportsMount.appendChild(
-        renderAnalytics({
-          title: 'Analytics & Reports',
-          subtitle: 'All orders, including ones cleared from History',
-          fetchSummary: (opts) => posApi.analytics.getDeletedSummary(opts),
         })
       );
     }
@@ -161,9 +129,7 @@ export function createHiddenRecordsModal() {
     // navigation - reopening Hidden Records always reflects whatever
     // was deleted since it was last opened.
     historyMount.innerHTML = '';
-    reportsMount.innerHTML = '';
     historyBuilt = false;
-    reportsBuilt = false;
     activeTab = 'history';
     overlay.classList.remove('hidden');
     overlay.classList.add('flex');

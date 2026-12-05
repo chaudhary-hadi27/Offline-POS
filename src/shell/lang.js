@@ -10,13 +10,24 @@
  * To add a new string: add both 'en' and 'ur' values below.
  */
 
-import { getPrefs } from './uiPrefs.js';
-
 export function t(key) {
-  const lang = getPrefs().uiLang || 'en';
   const entry = STRINGS[key];
   if (!entry) return key; // fallback: return raw key so nothing breaks
-  return lang === 'ur' ? (entry.ur ?? entry.en) : entry.en;
+  return entry.en; // one fixed style: A1 English (the Roman Urdu hints are written next to labels)
+}
+
+/**
+ * Page title / subtitle for a module from modules.js. Module ids use hyphens
+ * ('new-order') but dictionary keys use underscores, so map between the two
+ * (and fall back to the plain English title) instead of showing a raw key.
+ */
+const KEY_ALIASES = { 'whatsapp-deals': 'whatsapp' };
+export function moduleText(mod, { subtitle = false } = {}) {
+  const base = KEY_ALIASES[mod.id] || String(mod.id).replace(/-/g, '_');
+  const key = subtitle ? `${base}_sub` : base;
+  const hit = t(key);
+  if (hit && hit !== key) return hit;
+  return subtitle ? mod.subtitle : mod.title;
 }
 
 // ─── String Dictionary ────────────────────────────────────────────────────────
@@ -33,22 +44,15 @@ const STRINGS = {
   order_history_sub:  { en: 'Logs & reprints',      ur: 'Record aur reprint' },
   customers:          { en: 'Customers',             ur: 'Grahak' },
   customers_sub:      { en: 'Customer directory',   ur: 'Grahak ki list' },
-  analytics:          { en: 'Reports',               ur: 'Report' },
-  analytics_sub:      { en: 'Sales, P&L & Exports', ur: 'Farokht aur munafa' },
-  accounts:           { en: 'Cash & Accounts',       ur: 'Paise ka Hisaab' },
-  accounts_sub:       { en: 'Cash, Banks & Wallets', ur: 'Cash, Bank, Wallet' },
-  inventory:          { en: 'Stock',                 ur: 'Maal / Stock' },
-  inventory_sub:      { en: 'Stock & Purchases',     ur: 'Maal aur khareedari' },
-  expenses:           { en: 'Expenses & Credit',     ur: 'Kharche aur Udhaar' },
-  expenses_sub:       { en: 'Expenses & Suppliers',  ur: 'Kharche aur Dukandaar' },
+  business:           { en: 'Cash & Sales',          ur: 'Cash & Sales' },
+  business_sub:       { en: 'Sales, cash box & petty cash', ur: 'Sales, cash box & petty cash' },
+  accounts:           { en: 'Accounts',              ur: 'Accounts' },
+  accounts_sub:       { en: 'Cash, JazzCash, bank', ur: 'Cash, JazzCash, bank' },
+  home:               { en: 'Home',                  ur: 'Ghar' },
   whatsapp:           { en: 'WhatsApp Deals',        ur: 'WhatsApp Deals' },
   whatsapp_sub:       { en: 'Bulk deal sender',      ur: 'Deals bhejein' },
   settings:           { en: 'Settings',              ur: 'Settings' },
   settings_sub:       { en: 'Configuration & Day Close', ur: 'Config aur din band' },
-
-  // ── Admin Hub ──────────────────────────────────────────────────────────────
-  admin_hub:          { en: 'Admin',                 ur: 'Admin' },
-  admin_hub_sub:      { en: 'All management tools',  ur: 'Tamam tools' },
 
   // ── New Order / Cart ───────────────────────────────────────────────────────
   search_menu:        { en: 'Search menu…',          ur: 'Item dhundhein…' },

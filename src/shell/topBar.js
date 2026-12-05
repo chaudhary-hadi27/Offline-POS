@@ -6,6 +6,7 @@ import { getModule } from './modules.js';
 import { iconMarkup } from './icons.js';
 import { getGatekeeperUnlockRemainingMs, lockGatekeeperNow } from './gatekeeper.js';
 import { toaster } from './toast.js';
+import { createNotificationBell } from './notificationBell.js';
 import {
   getPrefs,
   getSlidersForRoute,
@@ -15,6 +16,7 @@ import {
   setPagePref,
   resetPagePrefs,
   resetAllPrefs,
+  setDefaultUiSize,
   toggleThemeMode,
   toggleDockHidden,
   subscribeUiPrefs,
@@ -28,7 +30,7 @@ const DOCK_SVG = `<svg viewBox="0 0 24 24" class="h-full w-full" fill="none" str
  * Slim global top bar:
  *   [dock toggle + restaurant name]   [date]   [time + theme toggle + customize]
  */
-export function createTopBar({ onNavigate, onVoice } = {}) {
+export function createTopBar({ onNavigate, onVoice, onNotificationAction } = {}) {
   const el = document.createElement('header');
   el.className = 'flex w-full flex-shrink-0 select-none items-center border-b border-white/10 bg-[#111111] px-4 font-medium text-[#F5F5F5]';
   el.style.height = 'var(--topbar-height, 36px)';
@@ -40,11 +42,6 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
         style="${btnStyle}"
         class="hidden flex-shrink-0 items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/15 hover:text-[#F5C542]">
         ${DOCK_SVG}
-      </button>
-      <button type="button" id="tb-admin-back" title="Back to Admin Management"
-        style="font-size: calc(11px * var(--topbar-scale, 1)); padding: calc(2px * var(--topbar-scale, 1)) calc(8px * var(--topbar-scale, 1));"
-        class="hidden items-center gap-1 rounded-md border border-white/15 bg-white/5 font-semibold text-[#F5C542] transition-colors hover:bg-white/15">
-        ← Admin
       </button>
       <div id="tb-left" class="min-w-0 truncate text-white/75"></div>
     </div>
@@ -61,6 +58,7 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
         class="flex items-center justify-center rounded-md text-white/80 transition-colors hover:bg-white/15 hover:text-[#F5C542]">
         <span class="h-full w-full">${iconMarkup('calculator')}</span>
       </button>
+      <span id="tb-bell-slot" class="flex items-center"></span>
       <span id="tb-time" class="font-nums"></span>
       <button type="button" id="tb-ai-btn" title="SmartKode AI Assistant" aria-label="Open SmartKode AI Assistant"
         style="${btnStyle}"
@@ -92,11 +90,13 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
     </div>
   `;
 
+  const bell = createNotificationBell({ btnStyle, onAct: (n) => onNotificationAction?.(n) });
+  el.querySelector('#tb-bell-slot').appendChild(bell.el);
+
   const left = el.querySelector('#tb-left');
   const dateEl = el.querySelector('#tb-date');
   const timeEl = el.querySelector('#tb-time');
   const dockToggleBtn = el.querySelector('#tb-dock-toggle');
-  const adminBackBtn = el.querySelector('#tb-admin-back');
   const lockNowBtn = el.querySelector('#tb-lock-now');
   const calcBtn = el.querySelector('#tb-calc-btn');
   const aiBtn = el.querySelector('#tb-ai-btn');
@@ -135,24 +135,16 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
     const prefs = getPrefs();
     const route = shellStore.get().route;
     const isDash = route === 'dashboard';
-    const isAdminSub = getModule(route)?.block === 'admin';
     dockToggleBtn.classList.toggle('hidden', isDash);
     dockToggleBtn.classList.toggle('flex', !isDash);
     dockToggleBtn.setAttribute('aria-pressed', String(!prefs.dockHidden));
     dockToggleBtn.classList.toggle('text-[#F5C542]', !prefs.dockHidden);
-
-    adminBackBtn.classList.toggle('hidden', !isAdminSub);
-    adminBackBtn.classList.toggle('inline-flex', isAdminSub);
 
     const isDark = prefs.themeMode === 'dark';
     themeToggleBtn.innerHTML = isDark ? SUN_SVG : MOON_SVG;
     themeToggleBtn.title = isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode';
     syncLockPill();
   }
-
-  adminBackBtn.addEventListener('click', () => {
-    if (typeof onNavigate === 'function') onNavigate('admin-hub');
-  });
 
   dockToggleBtn.addEventListener('click', () => {
     toggleDockHidden();
@@ -322,6 +314,12 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
           Reset Page
         </button>
       </div>
+      <div class="mb-3.5">
+        <p class="mb-1.5 text-xs font-semibold text-ink-secondary">Size · Saiz</p>
+        <div class="grid grid-cols-3 gap-1.5">
+          ${[['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']].map(([k, l]) => `<button type="button" data-size="${k}" class="rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${prefs.defaultUiSize === k ? 'border-accent bg-accent text-accent-ink' : 'border-border bg-surface-raised text-ink hover:border-accent'}">${l}</button>`).join('')}
+        </div>
+      </div>
       <div class="flex flex-col gap-3.5">
         ${sliders
           .map(
@@ -345,6 +343,11 @@ export function createTopBar({ onNavigate, onVoice } = {}) {
         </button>
       </div>
     `;
+
+    popover.querySelectorAll('[data-size]').forEach((b) => b.addEventListener('click', () => {
+      setDefaultUiSize(b.dataset.size);
+      renderPopover();
+    }));
 
     popover.querySelectorAll('input[type="range"]').forEach((input) => {
       input.addEventListener('input', () => {

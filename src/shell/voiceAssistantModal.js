@@ -10,20 +10,14 @@ const esc = (s) =>
 
 const INTENT_LABELS = {
   record_expense: 'Record an expense',
-  record_purchase: 'Record a supplier purchase',
   create_order: 'Create a customer order',
-  create_inventory_item: 'Add a stock item',
-  pay_staff: 'Pay staff salary',
   qna: 'Ask a business question',
   unknown: 'Unrecognized command',
 };
 
 const INTENT_HINT = {
   record_expense: 'e.g. "Record 500 rupees electricity bill paid by cash"',
-  record_purchase: 'e.g. "Buy 100 Coke bottles for 8000 from Beverage Co, partial paid 5000"',
   create_order: 'e.g. "Create a takeaway order: 2 Chicken Tikka at 300 each"',
-  create_inventory_item: 'e.g. "Add Sprite 1.5L stock item selling at 180 rupees"',
-  pay_staff: 'e.g. "Pay Bilal Ahmed 10000 rupees salary"',
   qna: 'e.g. "What were my peak hours last week?"',
   unknown: '',
 };

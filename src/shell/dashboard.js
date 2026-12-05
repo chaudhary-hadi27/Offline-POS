@@ -4,7 +4,7 @@ import { MODULES } from './modules.js';
 import { iconMarkup } from './icons.js';
 import { attachRippleAll } from './ripple.js';
 import { posApi } from './posApi.js';
-import { t } from './lang.js';
+import { moduleText } from './lang.js';
 import { cardDecorSvg } from '../modules/shared/bentoCard.js';
 
 function moduleCard(mod) {
@@ -30,8 +30,8 @@ function moduleCard(mod) {
           </span>
         </div>
         <div class="relative z-10">
-          <span class="block font-display text-base font-extrabold text-accent-ink">${t(mod.id) || mod.title}</span>
-          <span class="mt-0.5 block text-xs font-semibold text-accent-ink/80">${t(mod.id + '_sub') || mod.subtitle}</span>
+          <span class="block font-display text-base font-extrabold text-accent-ink">${moduleText(mod)}</span>
+          <span class="mt-0.5 block text-xs font-semibold text-accent-ink/80">${moduleText(mod, { subtitle: true })}</span>
         </div>
       </button>
     `;
@@ -63,8 +63,8 @@ function moduleCard(mod) {
         </div>
       </div>
       <div class="relative z-10">
-        <span class="block font-display text-[15px] font-bold text-ink">${t(mod.id) || mod.title}</span>
-        <span class="mt-0.5 block text-xs text-ink-secondary">${t(mod.id + '_sub') || mod.subtitle}</span>
+        <span class="block font-display text-[15px] font-bold text-ink">${moduleText(mod)}</span>
+        <span class="mt-0.5 block text-xs text-ink-secondary">${moduleText(mod, { subtitle: true })}</span>
       </div>
     </button>
   `;
@@ -72,17 +72,8 @@ function moduleCard(mod) {
 
 export function renderDashboard({ onNavigate }) {
   const cashierModules = MODULES.filter((m) => m.block === 'cashier');
-  const adminHubCard = {
-    id: 'admin-hub',
-    title: 'Admin Management',
-    subtitle: 'Reports, Cash, Expenses, Stock & Customers',
-    icon: 'lock',
-    secured: true,
-  };
-  const adminModules = [
-    adminHubCard,
-    ...MODULES.filter((m) => m.id === 'whatsapp-deals' || m.id === 'settings'),
-  ];
+  // Dashboard "Admin" section: the simple Cash & Sales page + the rest of the secured tools.
+  const adminModules = MODULES.filter((m) => ['business', 'accounts', 'customers', 'whatsapp-deals', 'settings'].includes(m.id));
 
   const el = document.createElement('div');
   el.className = 'h-full w-full overflow-y-auto bg-surface-main px-8 py-8 md:px-12';

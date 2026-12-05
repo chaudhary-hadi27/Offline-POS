@@ -134,42 +134,52 @@ function colLetter(idx) {
 }
 
 /**
- * Export tabular data to a genuine Excel-compatible .xlsx workbook.
+ * Export tabular data to a genuine Excel-compatible .xlsx workbook (one sheet).
  */
 export function exportToXlsx(filename, sheetName, headers, rows) {
-  const safeSheet = String(sheetName || 'Report').replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Report';
-  const allRows = [headers, ...rows];
+  exportToXlsxWorkbook(filename, [{ name: sheetName, headers, rows }]);
+}
 
-  const colWidths = headers.map((h, ci) => {
-    const maxLen = allRows.reduce((m, r) => Math.max(m, String(r[ci] ?? '').length), String(h).length);
-    return Math.min(Math.max(maxLen + 4, 12), 45);
+/**
+ * Multi-sheet .xlsx workbook. sheets = [{ name, headers, rows }].
+ * Used by Cash & Sales ("Save to Excel": Summary, Categories, Items, Petty Cash, Daily Cash).
+ */
+export function exportToXlsxWorkbook(filename, sheets) {
+  const used = new Set();
+  const list = sheets.map((sh, i) => {
+    let name = String(sh.name || `Sheet${i + 1}`).replace(/[\\/*?:[\]]/g, '').slice(0, 31) || `Sheet${i + 1}`;
+    while (used.has(name.toLowerCase())) name = `${name.slice(0, 28)}_${i + 1}`;
+    used.add(name.toLowerCase());
+    return { ...sh, name };
   });
 
-  const colsXml = `<cols>${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`;
-
-  const sheetRowsXml = allRows
-    .map((row, rIdx) => {
-      const rNum = rIdx + 1;
-      const isHeader = rIdx === 0;
-      const cells = row
-        .map((val, cIdx) => {
-          const ref = `${colLetter(cIdx)}${rNum}`;
-          const styleAttr = isHeader ? ' s="1"' : '';
-          if (typeof val === 'number' && Number.isFinite(val)) {
-            return `<c r="${ref}"${styleAttr}><v>${val}</v></c>`;
-          }
-          return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t>${escXml(val)}</t></is></c>`;
-        })
-        .join('');
-      return `<row r="${rNum}">${cells}</row>`;
-    })
-    .join('');
-
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  const sheetXmlFor = (headers, rows) => {
+    const allRows = [headers, ...rows];
+    const colWidths = headers.map((h, ci) => {
+      const maxLen = allRows.reduce((m, r) => Math.max(m, String(r[ci] ?? '').length), String(h).length);
+      return Math.min(Math.max(maxLen + 4, 12), 45);
+    });
+    const colsXml = `<cols>${colWidths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`;
+    const sheetRowsXml = allRows
+      .map((row, rIdx) => {
+        const rNum = rIdx + 1;
+        const styleAttr = rIdx === 0 ? ' s="1"' : '';
+        const cells = row
+          .map((val, cIdx) => {
+            const ref = `${colLetter(cIdx)}${rNum}`;
+            if (typeof val === 'number' && Number.isFinite(val)) return `<c r="${ref}"${styleAttr}><v>${val}</v></c>`;
+            return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t>${escXml(val)}</t></is></c>`;
+          })
+          .join('');
+        return `<row r="${rNum}">${cells}</row>`;
+      })
+      .join('');
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   ${colsXml}
   <sheetData>${sheetRowsXml}</sheetData>
 </worksheet>`;
+  };
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
@@ -192,13 +202,13 @@ export function exportToXlsx(filename, sheetName, headers, rows) {
 
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="${escXml(safeSheet)}" sheetId="1" r:id="rId1"/></sheets>
+  <sheets>${list.map((sh, i) => `<sheet name="${escXml(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>
 </workbook>`;
 
   const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  ${list.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('\n  ')}
+  <Relationship Id="rId${list.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
 
   const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -211,7 +221,7 @@ export function exportToXlsx(filename, sheetName, headers, rows) {
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  ${list.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('\n  ')}
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`;
 
@@ -221,7 +231,7 @@ export function exportToXlsx(filename, sheetName, headers, rows) {
     { name: 'xl/workbook.xml', data: workbookXml },
     { name: 'xl/_rels/workbook.xml.rels', data: workbookRels },
     { name: 'xl/styles.xml', data: stylesXml },
-    { name: 'xl/worksheets/sheet1.xml', data: sheetXml },
+    ...list.map((sh, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXmlFor(sh.headers, sh.rows) })),
   ]);
   triggerDownload(blob, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }

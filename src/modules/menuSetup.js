@@ -10,6 +10,7 @@ import { hydrateItemImages, invalidateItemImage } from './shared/imageCache.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
 import { renderCategorySidebar } from '../shell/categorySidebar.js';
 import { openExcelImportModal, cleanNumber } from './shared/excelImport.js';
+import { renderViewToggle } from './shared/viewToggle.js';
 
 function money(n) {
   return `Rs. ${Number(n).toFixed(2)}`;
@@ -69,6 +70,7 @@ export function renderMenuSetup() {
   let removeExistingImage = false;
   let variantRows = []; // [{id, label, price}] - working copy while the panel is open
   let nextVariantRowId = 1;
+  let viewMode = 'row'; // 'row' (table, default) | 'box' (cards)
 
   root.innerHTML = `
     <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-5 md:px-12">
@@ -77,33 +79,41 @@ export function renderMenuSetup() {
         <p class="text-sm text-ink-secondary">Manage items, pricing, photos, and stock</p>
       </div>
       <div class="flex items-center gap-2">
-        <div class="relative">
-          <button type="button" id="auto-detect-images-btn"
-            class="ripple-host flex items-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium text-ink-secondary shadow-card transition-colors hover:border-accent/40 hover:text-ink">
-            <span class="h-4 w-4">${iconMarkup('image')}</span> Auto-Detect Images
+        <div class="relative" id="more-wrap">
+          <button type="button" id="more-menu-btn" title="More actions" aria-haspopup="menu" aria-expanded="false"
+            class="ripple-host relative flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface-raised text-lg font-bold leading-none text-ink-secondary hover:border-accent/40 hover:text-ink">
+            ⋯
+            <span id="more-dot" class="pointer-events-none absolute right-1.5 top-1.5 hidden h-2 w-2 rounded-full bg-accent"></span>
           </button>
-          <span id="auto-detect-badge" class="pointer-events-none hidden absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white"></span>
+          <div id="more-menu" role="menu" class="absolute right-0 top-full z-30 mt-2 hidden w-56 rounded-xl border border-border bg-surface p-1.5 shadow-modal">
+            <button type="button" id="auto-detect-images-btn" role="menuitem"
+              class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink">
+              <span class="h-4 w-4">${iconMarkup('image')}</span> Auto-Detect Images
+              <span id="auto-detect-badge" class="pointer-events-none ml-auto hidden flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white"></span>
+            </button>
+            <button type="button" id="import-menu-btn" role="menuitem"
+              class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink">
+              <span class="block h-4 w-4 text-center">⇪</span> Import Excel
+            </button>
+            <button type="button" id="manage-categories-btn" role="menuitem" title="Manage Categories"
+              class="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink">
+              <span class="h-4 w-4">${iconMarkup('settings')}</span> Manage Categories
+            </button>
+          </div>
         </div>
         <input type="file" id="gallery-folder-input" webkitdirectory multiple accept="image/png,image/jpeg" class="hidden" />
-        <button type="button" id="import-menu-btn"
-          class="ripple-host rounded-xl border border-border bg-surface-raised px-3.5 py-2.5 text-sm font-semibold text-ink-secondary hover:border-accent hover:text-accent">
-          Import Excel
-        </button>
         <button type="button" id="add-item-btn"
           class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-accent-ink shadow-card transition-colors hover:bg-accent-hover">
           <span class="h-4 w-4">+</span> Add Item
         </button>
+        ${renderViewToggle({ mode: viewMode, onChange: (m) => { viewMode = m; renderTable(); } }).html}
       </div>
     </header>
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
       <aside id="category-tabs"></aside>
       <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-3">
-          <button type="button" id="manage-categories-btn" title="Manage Categories"
-            class="ripple-host flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-accent/40 hover:text-ink">
-            <span class="h-3.5 w-3.5">${iconMarkup('settings')}</span> Manage Categories
-          </button>
+        <div class="flex flex-wrap items-center justify-end gap-3 border-b border-border px-8 py-3">
           <div class="w-56">${searchBarHtml({ placeholder: 'Search items or SKU', id: 'menu-search' })}</div>
         </div>
         <div class="flex-1 overflow-y-auto px-8 py-6">
@@ -275,6 +285,37 @@ export function renderMenuSetup() {
   attachRipple(addBtn);
   attachRipple(autoDetectBtn);
   attachRipple(manageCategoriesBtn);
+
+  // "More" menu: rarely-used actions live here so the header stays clean.
+  const moreBtn = root.querySelector('#more-menu-btn');
+  const moreMenu = root.querySelector('#more-menu');
+  const moreDot = root.querySelector('#more-dot');
+  attachRipple(moreBtn);
+  const setMoreOpen = (open) => {
+    moreMenu.classList.toggle('hidden', !open);
+    moreBtn.setAttribute('aria-expanded', String(open));
+  };
+  moreBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMoreOpen(moreMenu.classList.contains('hidden'));
+  });
+  moreMenu.addEventListener('click', () => setMoreOpen(false));
+  const closeMoreOnOutside = (e) => {
+    if (!root.querySelector('#more-wrap')?.contains(e.target)) setMoreOpen(false);
+  };
+  const closeMoreOnEsc = (e) => {
+    if (e.key === 'Escape') setMoreOpen(false);
+  };
+  document.addEventListener('click', closeMoreOnOutside);
+  document.addEventListener('keydown', closeMoreOnEsc);
+  // Show a dot on "⋯" while Auto-Detect has matches waiting, so that hint isn't lost inside the menu.
+  const autoBadge = root.querySelector('#auto-detect-badge');
+  if (autoBadge && moreDot) {
+    new MutationObserver(() => moreDot.classList.toggle('hidden', autoBadge.classList.contains('hidden'))).observe(autoBadge, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  }
   attachRipple(addVariantBtn);
   attachRipple(categoryAddToggleBtn);
   attachRipple(galleryPickerBtn);
@@ -1912,6 +1953,13 @@ export function renderMenuSetup() {
       return;
     }
 
+    if (viewMode === 'box') {
+      renderBoxView(visible);
+      return;
+    }
+
+    /* ------------------------------------------------- row view (table) - default */
+
     tableEl.innerHTML = `
       <table class="w-full text-left text-sm">
         <thead class="bg-surface-raised text-xs uppercase tracking-wide text-ink-muted">
@@ -1977,6 +2025,10 @@ export function renderMenuSetup() {
 
     hydrateItemImages(tableEl);
 
+    wireTable(visible);
+  }
+
+  function wireTable(visible) {
     tableEl.querySelectorAll('[data-price-id]').forEach((input) => {
       let originalValue = input.value;
       input.addEventListener('focus', () => (originalValue = input.value));
@@ -2045,6 +2097,44 @@ export function renderMenuSetup() {
     attachRippleAll(tableEl, '.ripple-host');
   }
 
+  function renderBoxView(visible) {
+    tableEl.innerHTML = `
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        ${visible
+          .map((item) => {
+            const t = toggleClasses(!!item.is_available);
+            const hasVariants = (item.priceVariants || []).length > 0;
+            return `
+          <div class="relative overflow-hidden rounded-2xl border border-border bg-surface p-4 shadow-card transition-all duration-150 hover:border-accent/55 hover:bg-surface-elevated">
+            <div class="flex items-center justify-between mb-3">
+              <div class="flex items-center gap-2">
+                ${itemThumb(item)}
+                <div class="min-w-0">
+                  <div class="font-medium text-ink truncate">${item.name}</div>
+                  <div class="text-[10px] text-ink-muted truncate">${item.sku} · ${item.category}</div>
+                </div>
+              </div>
+              <span class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${item.is_available ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border/40 text-ink-muted'}">
+                ${item.is_available ? 'Available' : 'Out of stock'}
+              </span>
+            </div>
+            <div class="font-nums text-lg font-extrabold text-ink mb-3">${hasVariants ? priceVariantSummary(item) : money(item.price)}</div>
+            <div class="flex items-center justify-between gap-2">
+              <button type="button" data-toggle-id="${item.id}" data-current="${item.is_available}" class="${t.track} flex-1">
+                <span class="${t.knob}"></span>
+              </button>
+              <button type="button" data-edit-id="${item.id}" title="Edit" class="ripple-host flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-accent/10 hover:text-accent">
+                <span class="h-4 w-4">✎</span>
+              </button>
+            </div>
+          </div>`;
+          })
+          .join('')}
+      </div>`;
+    hydrateItemImages(tableEl);
+    wireTable(visible);
+  }
+
   async function updateAutoDetectBadge() {
     const badge = root.querySelector('#auto-detect-badge');
     if (!badge) return;
@@ -2090,6 +2180,8 @@ export function renderMenuSetup() {
     // Setup later would append a second one on top of it. Remove it
     // explicitly here, whether or not it was open when we navigated away.
     panelOverlay.remove();
+    document.removeEventListener('click', closeMoreOnOutside);
+    document.removeEventListener('keydown', closeMoreOnEsc);
   };
 
   return root;

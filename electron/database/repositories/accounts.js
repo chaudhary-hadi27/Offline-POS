@@ -296,7 +296,33 @@ function renameAccount({ id, name }) {
   return getAccountById(id);
 }
 
-function deleteAccount({ id, mode = 'transfer', transferToAccountId = null }) {
+function setDefaultAccount({ id }) {
+  const db = getDb();
+  const acct = getAccountById(id);
+  if (!acct || !acct.is_active || acct.is_petty) throw new Error('Account not found.');
+  db.transaction(() => {
+    db.prepare('UPDATE accounts SET is_default = 0').run();
+    db.prepare('UPDATE accounts SET is_default = 1 WHERE id = ?').run(id);
+  })();
+  logAudit({ action: 'ACCOUNT_DEFAULT_SET', entityType: 'account', entityId: id, summary: `Default account: "${acct.name}"`, details: {} });
+  return getAccountById(id);
+}
+
+/** Hide an account from the app. Orders keep pointing to it, so nothing is ever deleted. */
+function archiveAccount({ id }) {
+  const db = getDb();
+  const acct = getAccountById(id);
+  if (!acct || !acct.is_active) throw new Error('Account not found.');
+  if (acct.is_petty) throw new Error('This account is used for petty cash and cannot be removed.');
+  if (acct.is_default) throw new Error('Make another account the default first, then remove this one.');
+  const cashLeft = db.prepare(`SELECT COUNT(*) AS n FROM accounts WHERE is_active = 1 AND is_petty = 0 AND type = 'cash' AND id <> ?`).get(id).n;
+  if (acct.type === 'cash' && cashLeft === 0) throw new Error('Keep at least one cash account.');
+  db.prepare('UPDATE accounts SET is_active = 0, is_default = 0 WHERE id = ?').run(id);
+  logAudit({ action: 'ACCOUNT_ARCHIVED', entityType: 'account', entityId: id, summary: `Removed account "${acct.name}"`, details: {} });
+  return { ok: true };
+}
+
+function deleteAccount({ id, mode = 'transfer', transferToAccountId = null, splits = [] }) {
   const db = getDb();
   const acct = getAccountById(id);
   if (!acct || !acct.is_active) throw new Error('Account not found.');
@@ -326,6 +352,29 @@ function deleteAccount({ id, mode = 'transfer', transferToAccountId = null }) {
             description: `Balance settled before deleting "${acct.name}"`,
           });
         }
+      } else if (mode === 'split') {
+        // Balance divided across several accounts, e.g. 3000 -> Bank + 2000 -> Wallet.
+        // Must add up to the full balance so no money silently disappears.
+        if (bal < 0) throw new Error('A negative balance cannot be split. Move it to one account instead.');
+        const parts = (Array.isArray(splits) ? splits : [])
+          .map((x) => ({ accountId: Number(x.accountId), amount: +(Number(x.amount) || 0).toFixed(2) }))
+          .filter((x) => x.amount > 0);
+        if (parts.length === 0) throw new Error('Enter an amount for at least one account.');
+        const sum = +parts.reduce((t, x) => t + x.amount, 0).toFixed(2);
+        if (Math.abs(sum - bal) > 0.01) {
+          throw new Error(`Split must add up to Rs. ${bal} (currently Rs. ${sum}).`);
+        }
+        for (const part of parts) {
+          if (part.accountId === Number(id)) throw new Error('Cannot split into the account being deleted.');
+          const target = getAccountById(part.accountId);
+          if (!target || !target.is_active) throw new Error('Destination account not found.');
+          transferBetweenAccounts({
+            fromAccountId: id,
+            toAccountId: part.accountId,
+            amount: part.amount,
+            description: `Balance moved before deleting "${acct.name}"`,
+          });
+        }
       } else if (mode === 'writeoff') {
         applyAccountTransaction({
           accountId: id,
@@ -347,7 +396,7 @@ function deleteAccount({ id, mode = 'transfer', transferToAccountId = null }) {
       entityType: 'account',
       entityId: id,
       summary: `Deleted account "${acct.name}" (previous balance Rs. ${bal}, mode: ${mode})`,
-      details: { name: acct.name, previousBalance: bal, mode, transferToAccountId },
+      details: { name: acct.name, previousBalance: bal, mode, transferToAccountId, splits: mode === 'split' ? splits : undefined },
     });
     return { deleted: true, id };
   })();
@@ -432,6 +481,8 @@ module.exports = {
   getDefaultAccount,
   createAccount,
   renameAccount,
+  setDefaultAccount,
+  archiveAccount,
   deleteAccount,
   applyAccountTransaction,
   recordCashIn,

@@ -7,7 +7,11 @@ const STORAGE_KEY = 'pos.uiPrefs.v1';
 
 export const DEFAULT_DOCK_ICON_SIZE = 38;
 export const DEFAULT_TOPBAR_HEIGHT = 36;
+// Large is the default. The Cash & Sales page was designed at "Large", so its own
+// page scale below is 1/1.1 - it looks exactly the same at Large, and every other
+// page grows to match it.
 export const UI_SIZE_MULTIPLIER = { small: 0.92, medium: 1, large: 1.1 };
+const SIZE_VERSION = 2; // bump to re-apply the default size once on existing installs
 
 const DEFAULT_PAGE_PREFS = {
   'new-order': {
@@ -18,13 +22,10 @@ const DEFAULT_PAGE_PREFS = {
   'menu-setup': { sidebarWidth: 224, contentScale: 100 },
   customers: { sidebarWidth: 224, contentScale: 100 },
   settings: { sidebarWidth: 224, contentScale: 100 },
-  expenses: { sidebarWidth: 224, contentScale: 100 },
-  inventory: { sidebarWidth: 224, contentScale: 100 },
-  analytics: { sidebarWidth: 224, contentScale: 100 },
-  accounts: { sidebarWidth: 224, contentScale: 100 },
+  business: { contentScale: 91 },
+  accounts: { contentScale: 91 },
   'order-history': { sidebarWidth: 224, contentScale: 100 },
   'whatsapp-deals': { contentScale: 100 },
-  'admin-hub': { sidebarWidth: 224, contentScale: 100 },
   dashboard: { contentScale: 100 },
 };
 
@@ -33,12 +34,7 @@ const SIDEBAR_ROUTES = new Set([
   'menu-setup',
   'customers',
   'settings',
-  'expenses',
-  'inventory',
-  'analytics',
-  'accounts',
   'order-history',
-  'admin-hub',
 ]);
 
 function cloneDefaults() {
@@ -49,8 +45,9 @@ function cloneDefaults() {
     themeTone: 20, // 0 = pure black/white, 20 = default deep black, 100 = charcoal/warm cream
     accentIntensity: 'balanced',
     accentShade: 'warm',
-    defaultUiSize: 'medium',
-    uiLang: 'en', // 'en' = simple English (default), 'ur' = Roman Urdu
+    defaultUiSize: 'large',
+    sizeVersion: SIZE_VERSION,
+    uiLang: 'en', // fixed: simple English words + short Roman Urdu hints (no language switch)
     cartAccountDisplay: 'both', // 'both' | 'icon' | 'name'
     dockHidden: false,
     categorySidebarHidden: false,
@@ -70,10 +67,10 @@ function loadPrefs() {
     if (Number.isFinite(parsed?.themeTone)) base.themeTone = Math.max(0, Math.min(100, Math.round(parsed.themeTone)));
     if (['subtle', 'balanced', 'bold'].includes(parsed?.accentIntensity)) base.accentIntensity = parsed.accentIntensity;
     if (['lemon', 'warm', 'gold', 'amber', 'orange', 'deep-orange'].includes(parsed?.accentShade)) base.accentShade = parsed.accentShade;
-    if (['small', 'medium', 'large'].includes(parsed?.defaultUiSize)) base.defaultUiSize = parsed.defaultUiSize;
+    // Older installs saved "medium" by default - they get the new Large default once, then keep their choice.
+    if (parsed?.sizeVersion === SIZE_VERSION && ['small', 'medium', 'large'].includes(parsed?.defaultUiSize)) base.defaultUiSize = parsed.defaultUiSize;
     if (typeof parsed?.dockHidden === 'boolean') base.dockHidden = parsed.dockHidden;
     if (typeof parsed?.categorySidebarHidden === 'boolean') base.categorySidebarHidden = parsed.categorySidebarHidden;
-    if (['en', 'ur'].includes(parsed?.uiLang)) base.uiLang = parsed.uiLang;
     if (['both', 'icon', 'name'].includes(parsed?.cartAccountDisplay)) base.cartAccountDisplay = parsed.cartAccountDisplay;
     if (Number.isFinite(parsed?.dockIconSize)) {
       base.dockIconSize = Math.max(28, Math.min(52, parsed.dockIconSize));
@@ -241,12 +238,6 @@ export function setDefaultUiSize(size) {
   notify();
 }
 
-export function setUiLang(lang) {
-  if (!['en', 'ur'].includes(lang)) return;
-  prefs.uiLang = lang;
-  save();
-  notify();
-}
 
 export function setCartAccountDisplay(mode) {
   if (!['both', 'icon', 'name'].includes(mode)) return;
@@ -318,7 +309,6 @@ export function subscribeUiPrefs(fn) {
 
 export function routeTitle(routeId) {
   if (routeId === 'dashboard') return 'Dashboard';
-  if (routeId === 'admin-hub') return 'Admin Hub';
   return MODULES.find((m) => m.id === routeId)?.title || 'Current Page';
 }
 

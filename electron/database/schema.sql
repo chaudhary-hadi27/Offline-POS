@@ -488,3 +488,41 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs (created_at DESC);
+
+
+-- ---------- CASH & SALES (replaces the old Admin Hub money pages) ----------
+-- One row per business day. The day itself starts at Settings > Day starts at.
+-- Only the opening cash and the physically counted cash are stored; expected
+-- cash and the difference are always recomputed live so adding a forgotten
+-- order immediately fixes the difference.
+CREATE TABLE IF NOT EXISTS cash_days (
+    business_date TEXT PRIMARY KEY,
+    opening_cash  REAL NOT NULL DEFAULT 0,
+    counted_cash  REAL,
+    expected_at_close REAL,
+    diff_reason   TEXT,
+    diff_note     TEXT,
+    opened_at     TEXT,
+    closed_at     TEXT,
+    updated_at    TEXT
+);
+
+-- Petty cash ledger. Entries are never deleted - only cancelled with a reason.
+--   topup      cash box -> petty cash        (reduces the cash box)
+--   spend      paid out of petty cash
+--   return     petty cash -> cash box        (adds back to the cash box)
+--   till_spend paid straight from the cash box (reduces the cash box)
+--   opening    balance carried over from the old Accounts module (one time)
+CREATE TABLE IF NOT EXISTS petty_entries (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind          TEXT NOT NULL CHECK (kind IN ('topup','spend','return','till_spend','opening')),
+    amount        REAL NOT NULL CHECK (amount > 0),
+    category      TEXT,
+    note          TEXT,
+    paid_to       TEXT,
+    business_date TEXT NOT NULL,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    voided_at     TEXT,
+    void_reason   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_petty_date ON petty_entries (business_date, kind);

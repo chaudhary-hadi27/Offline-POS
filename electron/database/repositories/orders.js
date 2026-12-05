@@ -3,7 +3,6 @@
 const { getDb } = require('../db');
 const { getOpenShift, openShift } = require('./shifts');
 const { getDefaultAccount, applyAccountTransaction } = require('./accounts');
-const { deductInventoryForOrder, reverseInventoryForVoidOrder } = require('./inventory');
 const { logAudit } = require('./audit');
 
 /**
@@ -15,6 +14,41 @@ const { logAudit } = require('./audit');
  * @param {object} payload
  * @param {Array<{itemId:number, name:string, nameUrdu?:string, quantity:number, unitPrice:number}>} payload.lines
  */
+/**
+ * Cash handed over / change given back, as typed in the Complete Order popup.
+ * Only kept when it makes sense: received >= bill, and change <= received - bill.
+ * Notes are { "5000": 2, "500": 1 } (denomination -> how many).
+ */
+function cleanCashPayment(payload, total) {
+  const none = { cashReceived: null, changeReturned: null, receivedNotes: null, returnedNotes: null };
+  if (payload.cashReceived == null || payload.cashReceived === '') return none;
+  const received = +Number(payload.cashReceived).toFixed(2);
+  if (!(received >= total - 0.001)) throw new Error('Cash received is less than the bill.');
+  const maxChange = +(received - total).toFixed(2);
+  const returned = payload.changeReturned == null ? maxChange : +Number(payload.changeReturned).toFixed(2);
+  if (returned < 0 || returned > maxChange + 0.001) throw new Error('Change returned cannot be more than received minus the bill.');
+  const cleanNotes = (obj, limit) => {
+    if (!obj || typeof obj !== 'object') return null;
+    const out = {};
+    let sum = 0;
+    for (const [k, v] of Object.entries(obj)) {
+      const d = Number(k);
+      const n = Math.floor(Number(v));
+      if (!(d > 0) || !(n > 0)) continue;
+      out[d] = n;
+      sum += d * n;
+    }
+    if (sum > limit + 0.001) throw new Error('Notes add up to more than the amount.');
+    return Object.keys(out).length ? JSON.stringify(out) : null;
+  };
+  return {
+    cashReceived: received,
+    changeReturned: returned,
+    receivedNotes: cleanNotes(payload.receivedNotes, received),
+    returnedNotes: cleanNotes(payload.returnedNotes, returned),
+  };
+}
+
 function createOrder(payload) {
   const db = getDb();
   // Validate BEFORE touching anything else. Previously the shift
@@ -57,16 +91,20 @@ function createOrder(payload) {
   const taxableSubtotal = +(discountedSubtotal - orderDiscountAmount).toFixed(2);
   const taxAmount = +(taxableSubtotal * (taxRate / 100)).toFixed(2);
   const total = +(taxableSubtotal + taxAmount + deliveryCharge).toFixed(2);
+  const cashFields = cleanCashPayment(payload, total);
 
   const insertOrder = db.prepare(`
     INSERT INTO orders
       (shift_id, customer_id, customer_name, customer_phone, customer_address,
        order_type, subtotal, tax_rate, tax_amount, delivery_charge, total, status,
-       discount_type, discount_value, discount_amount, payment_account_id)
+       discount_type, discount_value, discount_amount, payment_account_id,
+       created_at, entry_source, cash_received, change_returned, received_notes, returned_notes)
     VALUES
       (@shiftId, @customerId, @customerName, @customerPhone, @customerAddress,
        @orderType, @subtotal, @taxRate, @taxAmount, @deliveryCharge, @total, 'COMPLETED',
-       @discountType, @discountValue, @discountAmount, @paymentAccountId)
+       @discountType, @discountValue, @discountAmount, @paymentAccountId,
+       COALESCE(datetime(@createdAtLocal, 'utc'), datetime('now')), @entrySource,
+       @cashReceived, @changeReturned, @receivedNotes, @returnedNotes)
   `);
 
   const insertLine = db.prepare(`
@@ -108,6 +146,10 @@ function createOrder(payload) {
       discountValue: orderDiscVal,
       discountAmount: orderDiscountAmount,
       paymentAccountId,
+      // Optional: back-dated "missed entry" orders (Cash & Sales page). Naive LOCAL stamp.
+      createdAtLocal: payload.createdAtLocal ?? null,
+      entrySource: payload.entrySource ?? null,
+      ...cashFields,
     });
 
     const orderId = orderInfo.lastInsertRowid;
@@ -134,8 +176,6 @@ function createOrder(payload) {
       });
       processedLines.push({ ...line, discountAmount: lineDiscAmt });
     }
-
-    deductInventoryForOrder(orderId, processedLines);
 
     if (paymentAccountId && total > 0) {
       applyAccountTransaction({
@@ -289,8 +329,6 @@ function voidOrder(orderId) {
       throw new Error(`Order #${orderId} not found or already void.`);
     }
     db.prepare(`UPDATE orders SET status = 'VOID' WHERE id = ?`).run(orderId);
-    const orderItems = db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(orderId);
-    reverseInventoryForVoidOrder(orderId, orderItems);
     if (order.payment_account_id && order.total > 0) {
       applyAccountTransaction({
         accountId: order.payment_account_id,

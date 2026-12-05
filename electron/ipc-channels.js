@@ -90,7 +90,6 @@ module.exports = Object.freeze({
   PRINTER_LIST_PRINTERS: 'printer:list-printers',
 
   // Analytics
-  ANALYTICS_GET_SUMMARY: 'analytics:get-summary',
   // Reports half of Hidden Records - same shape, scoped to deleted orders.
   ANALYTICS_GET_DELETED_SUMMARY: 'analytics:get-deleted-summary',
 
@@ -126,72 +125,32 @@ module.exports = Object.freeze({
   BACKUP_LIST: 'backup:list',
   BACKUP_RESTORE: 'backup:restore',
 
-  // Accounts & Petty Cash
+  // Payment accounts (read-only list - New Order's "paid by" picker)
   ACCOUNT_LIST: 'account:list',
+
+  // Cash & Sales (replaces the old Admin Hub: accounts / inventory / expenses / analytics)
+  BIZ_OVERVIEW: 'biz:overview',
+  BIZ_CATEGORY_DETAIL: 'biz:category-detail',
+  BIZ_PETTY_LIST: 'biz:petty-list',
+  BIZ_PETTY_ADD: 'biz:petty-add',
+  BIZ_PETTY_VOID: 'biz:petty-void',
+  BIZ_SET_OPENING: 'biz:set-opening',
+  BIZ_CLOSE_DAY: 'biz:close-day',
+  BIZ_REOPEN_DAY: 'biz:reopen-day',
+  BIZ_DAYS: 'biz:days',
+  BIZ_MISSING_ORDER: 'biz:missing-order',
+  BIZ_EXPORT: 'biz:export',
+  BIZ_MENU_ITEMS: 'biz:menu-items',
+  BIZ_ALERTS: 'biz:alerts',
+  BIZ_ITEMS: 'biz:items',
+  BIZ_SALES: 'biz:sales',
+  BIZ_ACCOUNTS: 'biz:accounts',
   ACCOUNT_CREATE: 'account:create',
   ACCOUNT_RENAME: 'account:rename',
-  ACCOUNT_DELETE: 'account:delete',
-  ACCOUNT_CASH_IN: 'account:cash-in',
-  ACCOUNT_CASH_OUT: 'account:cash-out',
-  ACCOUNT_TRANSFER: 'account:transfer',
-  ACCOUNT_LIST_TXNS: 'account:list-txns',
-  ACCOUNT_RECONCILE: 'account:reconcile',
-  ACCOUNT_LIST_RECONCILIATIONS: 'account:list-reconciliations',
-
-  // Inventory & Reinvestment
-  INVENTORY_LIST: 'inventory:list',
-  INVENTORY_LIST_CATEGORIES: 'inventory:list-categories',
-  INVENTORY_ADD_CATEGORY: 'inventory:add-category',
-  INVENTORY_RENAME_CATEGORY: 'inventory:rename-category',
-  INVENTORY_DELETE_CATEGORY: 'inventory:delete-category',
-  INVENTORY_CREATE: 'inventory:create',
-  INVENTORY_UPDATE: 'inventory:update',
-  INVENTORY_DELETE: 'inventory:delete',
-  INVENTORY_PURCHASE: 'inventory:purchase',
-  INVENTORY_PURCHASE_BATCH: 'inventory:purchase-batch',
-  INVENTORY_ADJUST: 'inventory:adjust',
-  INVENTORY_LIST_MOVEMENTS: 'inventory:list-movements',
-  INVENTORY_LIST_PURCHASES: 'inventory:list-purchases',
-  INVENTORY_REINVESTMENT: 'inventory:reinvestment',
-  INVENTORY_SET_MENU_LINK: 'inventory:set-menu-link',
-  INVENTORY_LIST_MENU_LINKS: 'inventory:list-menu-links',
-  REINVEST_LIST_FUNDS: 'reinvest:list-funds',
-  REINVEST_CREATE_FUND: 'reinvest:create-fund',
-  REINVEST_DELETE_FUND: 'reinvest:delete-fund',
-  REINVEST_ALLOCATE: 'reinvest:allocate',
-  REINVEST_TRANSFER: 'reinvest:transfer',
-  REINVEST_RELEASE: 'reinvest:release',
-  REINVEST_LIST_TXNS: 'reinvest:list-txns',
-
-  // Expenses
-  EXPENSE_RECORD: 'expense:record',
-  EXPENSE_REVERSE: 'expense:reverse',
-  EXPENSE_PAY_CREDIT: 'expense:pay-credit',
-  EXPENSE_LIST: 'expense:list',
-  EXPENSE_LIST_CATEGORIES: 'expense:list-categories',
-  EXPENSE_STAFF_LIST: 'expense:staff-list',
-  EXPENSE_STAFF_CREATE: 'expense:staff-create',
-  EXPENSE_STAFF_DELETE: 'expense:staff-delete',
-  EXPENSE_STAFF_DEDUCT: 'expense:staff-deduct',
-  EXPENSE_STAFF_PAY: 'expense:staff-pay',
-  EXPENSE_ADD_CATEGORY: 'expense:add-category',
-  EXPENSE_RENAME_CATEGORY: 'expense:rename-category',
-  EXPENSE_DELETE_CATEGORY: 'expense:delete-category',
-
-  // Suppliers & Payables
-  SUPPLIER_LIST: 'supplier:list',
-  SUPPLIER_CREATE: 'supplier:create',
-  SUPPLIER_DELETE: 'supplier:delete',
-  SUPPLIER_LEDGER: 'supplier:ledger',
-  SUPPLIER_ADVANCE: 'supplier:advance',
-  SUPPLIER_RETURN: 'supplier:return',
-  PAYABLE_LIST: 'payable:list',
-  PAYABLE_PAY: 'payable:pay',
-  PAYABLE_LIST_PAYMENTS: 'payable:list-payments',
+  ACCOUNT_SET_DEFAULT: 'account:set-default',
+  ACCOUNT_ARCHIVE: 'account:archive',
 
   // Financial Reports & Audit
-  REPORT_PNL: 'report:pnl',
-  REPORT_ALERTS_LEAKAGE: 'report:alertsLeakage',
   AUDIT_LIST: 'audit:list',
 
   // SmartKode AI & Business Intelligence

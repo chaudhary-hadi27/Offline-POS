@@ -38,10 +38,7 @@ const settingsRepo = require('./database/repositories/settings');
 const analyticsRepo = require('./database/repositories/analytics');
 const whatsappMarketingRepo = require('./database/repositories/whatsappMarketing');
 const accountsRepo = require('./database/repositories/accounts');
-const inventoryRepo = require('./database/repositories/inventory');
-const expensesRepo = require('./database/repositories/expenses');
-const suppliersRepo = require('./database/repositories/suppliers');
-const reportsRepo = require('./database/repositories/reports');
+const businessRepo = require('./database/repositories/businessCash');
 const auditRepo = require('./database/repositories/audit');
 const smartkodeAiRepo = require('./database/repositories/smartkodeAi');
 const aiService = require('./ai/aiService');
@@ -275,7 +272,6 @@ function registerIpcHandlers() {
   });
 
   // ---------- Analytics ----------
-  safeHandle(CH.ANALYTICS_GET_SUMMARY, (range) => analyticsRepo.getSummary(range));
   safeHandle(CH.ANALYTICS_GET_DELETED_SUMMARY, (range) => analyticsRepo.getDeletedSummary(range));
 
   // ---------- WhatsApp Bulk Deal Sender ----------
@@ -356,70 +352,36 @@ function registerIpcHandlers() {
 
   // Accounts & Petty Cash
   safeHandle(CH.ACCOUNT_LIST, (opts) => accountsRepo.listAccounts(opts));
-  safeHandle(CH.ACCOUNT_CREATE, (payload) => accountsRepo.createAccount(payload));
-  safeHandle(CH.ACCOUNT_RENAME, (payload) => accountsRepo.renameAccount(payload));
-  safeHandle(CH.ACCOUNT_DELETE, (payload) => accountsRepo.deleteAccount(payload));
-  safeHandle(CH.ACCOUNT_CASH_IN, (payload) => accountsRepo.recordCashIn(payload));
-  safeHandle(CH.ACCOUNT_CASH_OUT, (payload) => accountsRepo.recordCashOut(payload));
-  safeHandle(CH.ACCOUNT_TRANSFER, (payload) => accountsRepo.transferBetweenAccounts(payload));
-  safeHandle(CH.ACCOUNT_LIST_TXNS, (filters) => accountsRepo.listAccountTransactions(filters));
-  safeHandle(CH.ACCOUNT_RECONCILE, (payload) => accountsRepo.recordCashReconciliation(payload));
-  safeHandle(CH.ACCOUNT_LIST_RECONCILIATIONS, (filters) => accountsRepo.listCashReconciliations(filters));
+
+  // ---- Cash & Sales
+  safeHandle(CH.BIZ_OVERVIEW, (q) => businessRepo.getOverview(q));
+  safeHandle(CH.BIZ_CATEGORY_DETAIL, (q) => businessRepo.categoryDetail(q));
+  safeHandle(CH.BIZ_PETTY_LIST, (q) => businessRepo.listPetty(q));
+  safeHandle(CH.BIZ_PETTY_ADD, (payload) => businessRepo.addPetty(payload));
+  safeHandle(CH.BIZ_PETTY_VOID, (payload) => businessRepo.voidPetty(payload));
+  safeHandle(CH.BIZ_SET_OPENING, (payload) => businessRepo.setOpening(payload));
+  safeHandle(CH.BIZ_CLOSE_DAY, (payload) => businessRepo.closeDay(payload));
+  safeHandle(CH.BIZ_REOPEN_DAY, (payload) => businessRepo.reopenDay(payload));
+  safeHandle(CH.BIZ_DAYS, (q) => businessRepo.listCashDays(q));
+  safeHandle(CH.BIZ_MISSING_ORDER, (payload) => businessRepo.createMissingOrder(payload));
+  safeHandle(CH.BIZ_EXPORT, (q) => businessRepo.exportData(q));
+  safeHandle(CH.BIZ_ITEMS, (q) => businessRepo.itemStats(q));
+  safeHandle(CH.BIZ_SALES, (q) => businessRepo.salesList(q));
+  safeHandle(CH.BIZ_ACCOUNTS, (q) => businessRepo.accountSummary(q));
+  safeHandle(CH.ACCOUNT_CREATE, (p) => accountsRepo.createAccount(p));
+  safeHandle(CH.ACCOUNT_RENAME, (p) => accountsRepo.renameAccount(p));
+  safeHandle(CH.ACCOUNT_SET_DEFAULT, (p) => accountsRepo.setDefaultAccount(p));
+  safeHandle(CH.ACCOUNT_ARCHIVE, (p) => accountsRepo.archiveAccount(p));
+  safeHandle(CH.BIZ_ALERTS, () => businessRepo.getAlerts());
+  safeHandle(CH.BIZ_MENU_ITEMS, () => itemsRepo.listItems({ onlyAvailable: true }));
 
   // Inventory & Reinvestment
-  safeHandle(CH.INVENTORY_LIST, (filters) => inventoryRepo.listInventoryItems(filters));
-  safeHandle(CH.INVENTORY_LIST_CATEGORIES, () => inventoryRepo.listInventoryCategories());
-  safeHandle(CH.INVENTORY_ADD_CATEGORY, (name) => inventoryRepo.addInventoryCategory(name));
-  safeHandle(CH.INVENTORY_RENAME_CATEGORY, (oldName, newName) => inventoryRepo.renameInventoryCategory(oldName, newName));
-  safeHandle(CH.INVENTORY_DELETE_CATEGORY, (categoryName, options) => inventoryRepo.deleteInventoryCategory(categoryName, options));
-  safeHandle(CH.INVENTORY_CREATE, (payload) => inventoryRepo.createInventoryItem(payload));
-  safeHandle(CH.INVENTORY_UPDATE, (id, payload) => inventoryRepo.updateInventoryItem(id, payload));
-  safeHandle(CH.INVENTORY_DELETE, (id) => inventoryRepo.deleteInventoryItem(id));
-  safeHandle(CH.INVENTORY_PURCHASE, (payload) => inventoryRepo.recordPurchase(payload));
-  safeHandle(CH.INVENTORY_PURCHASE_BATCH, (payload) => inventoryRepo.recordPurchaseBatch(payload));
-  safeHandle(CH.INVENTORY_ADJUST, (payload) => inventoryRepo.adjustStock(payload));
-  safeHandle(CH.INVENTORY_LIST_MOVEMENTS, (filters) => inventoryRepo.listMovements(filters));
-  safeHandle(CH.INVENTORY_LIST_PURCHASES, (filters) => inventoryRepo.listPurchases(filters));
-  safeHandle(CH.INVENTORY_REINVESTMENT, (filters) => inventoryRepo.getReinvestmentSummary(filters));
-  safeHandle(CH.INVENTORY_SET_MENU_LINK, (payload) => inventoryRepo.setMenuInventoryLink(payload));
-  safeHandle(CH.INVENTORY_LIST_MENU_LINKS, () => inventoryRepo.listMenuInventoryLinks());
-  safeHandle(CH.REINVEST_LIST_FUNDS, () => inventoryRepo.listReinvestmentFunds());
-  safeHandle(CH.REINVEST_CREATE_FUND, (payload) => inventoryRepo.createReinvestmentFund(payload));
-  safeHandle(CH.REINVEST_DELETE_FUND, (id) => inventoryRepo.deleteReinvestmentFund(id));
-  safeHandle(CH.REINVEST_ALLOCATE, (payload) => inventoryRepo.allocateToFund(payload));
-  safeHandle(CH.REINVEST_TRANSFER, (payload) => inventoryRepo.transferBetweenFunds(payload));
-  safeHandle(CH.REINVEST_RELEASE, (payload) => inventoryRepo.releaseFromFund(payload));
-  safeHandle(CH.REINVEST_LIST_TXNS, (filters) => inventoryRepo.listFundTxns(filters));
 
   // Expenses
-  safeHandle(CH.EXPENSE_RECORD, (payload) => expensesRepo.recordExpense(payload));
-  safeHandle(CH.EXPENSE_REVERSE, (expenseId) => expensesRepo.reverseExpense(expenseId));
-  safeHandle(CH.EXPENSE_PAY_CREDIT, (payload) => expensesRepo.payCreditExpense(payload));
-  safeHandle(CH.EXPENSE_LIST, (filters) => expensesRepo.listExpenses(filters));
-  safeHandle(CH.EXPENSE_LIST_CATEGORIES, () => expensesRepo.listExpenseCategories());
-  safeHandle(CH.EXPENSE_STAFF_LIST, (payMonth) => expensesRepo.listStaff(payMonth));
-  safeHandle(CH.EXPENSE_STAFF_CREATE, (payload) => expensesRepo.createStaff(payload));
-  safeHandle(CH.EXPENSE_STAFF_DELETE, (id) => expensesRepo.deleteStaff(id));
-  safeHandle(CH.EXPENSE_STAFF_DEDUCT, (payload) => expensesRepo.addStaffDeduction(payload));
-  safeHandle(CH.EXPENSE_STAFF_PAY, (payload) => expensesRepo.payStaffSalary(payload));
-  safeHandle(CH.EXPENSE_ADD_CATEGORY, (name) => expensesRepo.addExpenseCategory(name));
-  safeHandle(CH.EXPENSE_RENAME_CATEGORY, (oldName, newName) => expensesRepo.renameExpenseCategory(oldName, newName));
-  safeHandle(CH.EXPENSE_DELETE_CATEGORY, (categoryName, options) => expensesRepo.deleteExpenseCategory(categoryName, options));
 
   // Suppliers & Payables
-  safeHandle(CH.SUPPLIER_LIST, () => suppliersRepo.listSuppliers());
-  safeHandle(CH.SUPPLIER_CREATE, (payload) => suppliersRepo.createSupplier(payload));
-  safeHandle(CH.SUPPLIER_DELETE, (id, options) => suppliersRepo.deleteSupplier(id, options));
-  safeHandle(CH.SUPPLIER_LEDGER, (supplierId) => suppliersRepo.getSupplierLedger(supplierId));
-  safeHandle(CH.SUPPLIER_ADVANCE, (payload) => suppliersRepo.recordSupplierAdvance(payload));
-  safeHandle(CH.SUPPLIER_RETURN, (payload) => suppliersRepo.returnToSupplier(payload));
-  safeHandle(CH.PAYABLE_LIST, (filters) => suppliersRepo.listPayables(filters));
-  safeHandle(CH.PAYABLE_PAY, (payload) => suppliersRepo.paySupplierPayable(payload));
-  safeHandle(CH.PAYABLE_LIST_PAYMENTS, (filters) => suppliersRepo.listSupplierPayments(filters));
 
   // Financial Reports & Audit
-  safeHandle(CH.REPORT_PNL, (range) => reportsRepo.getProfitAndLoss(range));
-  safeHandle(CH.REPORT_ALERTS_LEAKAGE, (range) => reportsRepo.getAlertsAndLeakage(range));
   safeHandle(CH.AUDIT_LIST, (filters) => auditRepo.listAuditLogs(filters));
 
   // SmartKode AI & Business Intelligence

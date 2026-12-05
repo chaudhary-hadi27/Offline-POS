@@ -241,22 +241,6 @@ function buildGrowthOpportunities({ db, currPnl, prevPnl, salesGrowthPct, profit
     });
   }
 
-  const lowStock = db
-    .prepare('SELECT COUNT(*) AS cnt FROM inventory_items WHERE is_active = 1 AND low_stock_threshold > 0 AND current_qty <= low_stock_threshold')
-    .get()?.cnt || 0;
-  if (lowStock > 0) {
-    ops.push({
-      id: 'low_stock',
-      priority: 'high',
-      title: ur ? `${lowStock} Stock Items Khatam Hone Walay Hain` : `${lowStock} Stock Items Running Low`,
-      what: ur ? `Inventory mein ${lowStock} items apne minimum level se neeche aa chuke hain.` : `${lowStock} inventory items are at or below low-stock threshold.`,
-      why: ur ? 'Weekend ya rush hours par item khatam hone se direct sales ka nuksan hota hai.' : 'Stockouts during rush hours cause lost orders.',
-      action: ur ? 'Stock page par ja kar low-stock items ka purchase order record karein.' : 'Restock low-alert items from the Stock module.',
-      benefit: ur ? 'Rush hours mein lost sales bachai ja sakti hain.' : 'Prevents lost sales during peak demand.',
-      route: 'inventory',
-    });
-  }
-
   if (peakHours.length >= 2) {
     const sorted = [...peakHours].sort((a, b) => b.revenue - a.revenue);
     const best = sorted[0];
@@ -283,9 +267,9 @@ function buildGrowthOpportunities({ db, currPnl, prevPnl, salesGrowthPct, profit
       title: ur ? `Expenses Sales Ka ${ratio}% Hain` : `Operating Expenses Are ${ratio}% of Sales`,
       what: ur ? `Is period mein kharchay (Rs. ${Math.round(currPnl.totalExpenses).toLocaleString('en-PK')}) sales ka ${ratio}% hain.` : `Expenses are ${ratio}% of net revenue.`,
       why: ur ? 'Zyada kharchon ki wajah se sales hone ke bawajood net profit kam reh jata hai.' : 'High expense ratio squeezes net profit margin.',
-      action: ur ? 'Expenses & Credit page par sab se bari categories (bijli, fuel, rent) check karein.' : 'Review top expense categories in Expenses & Credit.',
+      action: ur ? 'Cash & Sales page par sab se bari kharch categories (bijli, gas, safai) check karein.' : 'Review top spending categories in Cash & Sales > Petty Cash History.',
       benefit: ur ? '10% expense control se seedha net profit barhega.' : 'Cutting 10% overhead directly boosts net profit.',
-      route: 'expenses',
+      route: 'business',
     });
   }
 
@@ -310,7 +294,7 @@ function buildGrowthOpportunities({ db, currPnl, prevPnl, salesGrowthPct, profit
       title: ur ? 'Zyada Data Record Karein' : 'Record More Daily Orders',
       what: ur ? `Abhi tak ${currPnl.orderCount || 0} orders aur ${salesGrowthPct}% sales growth record hui hai.` : `${currPnl.orderCount || 0} orders recorded so far.`,
       why: ur ? 'Jitna zyada daily sales aur stock data hoga, SmartKode AI utni behtar predictions dega.' : 'More daily history improves forecast accuracy.',
-      action: ur ? 'Rozana ke tamam orders, kharchay aur stock purchases POS mein enter karein.' : 'Keep recording daily orders, expenses, and purchases.',
+      action: ur ? 'Rozana ke tamam orders aur kharchay (Cash & Sales mein) enter karein.' : 'Keep recording daily orders and petty cash expenses.',
       benefit: ur ? 'Behtar trend aur profit analysis.' : 'Sharper trend and profit insights.',
       route: 'new-order',
     });

@@ -8,10 +8,8 @@ const { getAiDashboard, listGoals } = require('../database/repositories/smartkod
 
 // Repositories - direct main-process access for voice action execution.
 const itemsRepo = require('../database/repositories/items');
-const inventoryRepo = require('../database/repositories/inventory');
 const ordersRepo = require('../database/repositories/orders');
-const expensesRepo = require('../database/repositories/expenses');
-const suppliersRepo = require('../database/repositories/suppliers');
+const businessRepo = require('../database/repositories/businessCash');
 const accountsRepo = require('../database/repositories/accounts');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -505,14 +503,9 @@ async function runChain({ task, systemPrompt, messages }) {
 // ---------------- Compact prompting ----------------
 
 function buildCompactCatalog() {
-  const month = new Date().toISOString().slice(0, 7);
   const menuItems = itemsRepo.listItems({ onlyAvailable: false }).slice(0, 40).map((i) => ({ id: i.id, name: i.name, category: i.category, price: i.price }));
-  const inventoryItems = inventoryRepo.listInventoryItems({}).slice(0, 40).map((i) => ({ id: i.id, name: i.name, unit: i.unit, current_qty: i.current_qty, selling_price: i.selling_price }));
-  const suppliers = suppliersRepo.listSuppliers().map((s) => ({ id: s.id, name: s.name, outstanding_balance: Number(s.outstanding_balance || 0) }));
-  const accounts = accountsRepo.listAccounts({ is_active: 1 }).map((a) => ({ id: a.id, name: a.name, current_balance: Number(a.current_balance || 0) }));
-  const expenseCategories = expensesRepo.listExpenseCategories();
-  const staff = expensesRepo.listStaff(month).map((s) => ({ id: s.id, name: s.name, role: s.role, remaining_this_month: Number(s.remaining_this_month || 0) }));
-  return { menuItems, inventoryItems, suppliers, accounts, expenseCategories, staff };
+  const accounts = accountsRepo.listAccounts({ is_active: 1 }).map((a) => ({ id: a.id, name: a.name }));
+  return { menuItems, accounts };
 }
 
 function buildSystemPrompt(lang, dashboard, goals) {
@@ -547,8 +540,8 @@ const VOICE_SYSTEM_PROMPT = (lang) => {
       ? 'You are a voice-to-action parser for a restaurant POS. The user speaks Urdu, Roman Urdu, or English.'
       : 'Aap ek restaurant POS ke liye voice-to-action parser hain. User Urdu, Roman Urdu ya English mein bol sakta hai.',
     'Return ONLY valid JSON - no markdown, no explanation. Keys: intent, fields, missingFields, summary.',
-    'intents: record_expense (category, amount, paymentMode), record_purchase (supplier, item, qty, totalCost, paymentMode), create_order (orderType, items[{name, quantity, unitPrice}]), create_inventory_item (name, unit, sellingPrice), pay_staff (staff, amount), qna, unknown.',
-    'Required fields per intent: record_expense -> category, amount. record_purchase -> supplier, item, qty, totalCost. create_order -> orderType, items. create_inventory_item -> name, sellingPrice. pay_staff -> staff, amount.',
+    'intents: record_expense (category, amount, note), create_order (orderType, items[{name, quantity, unitPrice}]), qna, unknown.',
+    'Required fields per intent: record_expense -> category, amount. create_order -> orderType, items.',
     'If a required field is missing from the transcript, put it in missingFields. Never invent values.',
     `Available POS data (names only, match transcript words to these): ${JSON.stringify(buildCompactCatalog())}`,
   ].join('\n');
@@ -762,30 +755,8 @@ async function parseVoiceCommand({ audioBytes, mimeType, textOverride }) {
 
 const REQUIRED_FIELDS = {
   record_expense: ['category', 'amount'],
-  record_purchase: ['supplier', 'item', 'qty', 'totalCost'],
   create_order: ['orderType', 'items'],
-  create_inventory_item: ['name', 'sellingPrice'],
-  pay_staff: ['staff', 'amount'],
 };
-
-function resolveStaffId(name) {
-  const month = new Date().toISOString().slice(0, 7);
-  const staff = expensesRepo.listStaff(month).find((s) => String(s.name || '').toLowerCase() === String(name || '').toLowerCase());
-  if (!staff) throw new Error(`Staff member "${name}" not found.`);
-  return staff;
-}
-
-function resolveSupplierId(name) {
-  const supplier = suppliersRepo.listSuppliers().find((s) => String(s.name || '').toLowerCase() === String(name || '').toLowerCase());
-  if (!supplier) throw new Error(`Supplier "${name}" not found.`);
-  return supplier;
-}
-
-function resolveInventoryItemId(name) {
-  const item = inventoryRepo.listInventoryItems({}).find((i) => String(i.name || '').toLowerCase() === String(name || '').toLowerCase());
-  if (!item) throw new Error(`Product "${name}" not found in stock.`);
-  return item;
-}
 
 function resolveMenuItemId(name) {
   const item = itemsRepo.listItems({ onlyAvailable: false }).find((i) => String(i.name || '').toLowerCase() === String(name || '').toLowerCase());
@@ -807,42 +778,20 @@ async function executeVoiceAction({ intent, fields }) {
     throw new Error(`Missing required field(s): ${missing.join(', ')}`);
   }
 
-  const month = new Date().toISOString().slice(0, 7);
   const defaultAcct = accountsRepo.listAccounts({ is_active: 1 }).find((a) => !a.is_petty && a.is_default) || accountsRepo.listAccounts({ is_active: 1 })[0];
 
   switch (intent) {
     case 'record_expense': {
+      // Voice expenses go to the Cash & Sales petty cash ledger. If petty cash
+      // cannot cover it, it is taken straight from the cash box instead.
       const amt = +(Number(f.amount) || 0).toFixed(2);
       if (amt <= 0) throw new Error('Amount must be greater than zero.');
-      const paymentMode = f.paymentMode === 'credit' ? 'credit' : f.paymentMode === 'partial' ? 'partial' : 'paid';
-      const paidAmount = paymentMode === 'partial' ? +(Number(f.paidAmount || f.amount) || 0).toFixed(2) : null;
-      return expensesRepo.recordExpense({
-        category: String(f.category).trim(),
+      const bal = businessRepo._internals.pettyBalance(null);
+      return businessRepo.addPetty({
+        kind: bal >= amt ? 'spend' : 'till_spend',
         amount: amt,
-        description: f.description ? String(f.description).trim() : null,
-        expenseDate: f.expenseDate || new Date().toISOString().slice(0, 10),
-        accountId: f.accountId ? Number(f.accountId) : (defaultAcct ? defaultAcct.id : null),
-        paymentMode,
-        paidAmount,
-        idempotencyKey: `voice_expense_${Date.now()}`,
-      });
-    }
-    case 'record_purchase': {
-      const supplier = resolveSupplierId(f.supplier);
-      const item = resolveInventoryItemId(f.item);
-      const qty = +(Number(f.qty) || 0).toFixed(4);
-      const cost = +(Number(f.totalCost) || 0).toFixed(2);
-      if (qty <= 0) throw new Error('Quantity must be greater than zero.');
-      if (cost < 0) throw new Error('Total cost cannot be negative.');
-      const paymentMode = f.paymentMode === 'credit' ? 'credit' : f.paymentMode === 'partial' ? 'partial' : 'paid';
-      const paidAmount = paymentMode === 'partial' ? +(Number(f.paidAmount || 0) || 0).toFixed(2) : null;
-      return inventoryRepo.recordPurchaseBatch({
-        supplierId: supplier.id,
-        items: [{ inventoryItemId: item.id, quantity: qty, totalCost: cost, sellingPrice: f.sellingPrice != null ? +(Number(f.sellingPrice)).toFixed(2) : null }],
-        paymentStatus: paymentMode === 'credit' ? 'unpaid' : paymentMode === 'partial' ? 'partial' : 'paid',
-        paidAmount: paymentMode === 'paid' ? cost : paidAmount,
-        accountId: f.accountId ? Number(f.accountId) : (defaultAcct ? defaultAcct.id : null),
-        idempotencyKey: `voice_purchase_${Date.now()}`,
+        category: String(f.category).trim(),
+        note: f.note || f.description ? String(f.note || f.description).trim() : 'Added by voice',
       });
     }
     case 'create_order': {
@@ -864,31 +813,6 @@ async function executeVoiceAction({ intent, fields }) {
         deliveryCharge: Number(f.deliveryCharge || 0),
         lines,
         paymentAccountId: f.accountId ? Number(f.accountId) : (defaultAcct ? defaultAcct.id : null),
-      });
-    }
-    case 'create_inventory_item': {
-      const sell = Math.max(0, +(Number(f.sellingPrice) || 0).toFixed(2));
-      if (sell <= 0) throw new Error('Selling price must be greater than zero.');
-      return inventoryRepo.createInventoryItem({
-        name: String(f.name).trim(),
-        category: f.category || 'General',
-        unit: f.unit || 'pcs',
-        sellingPrice: sell,
-        lowStockThreshold: Number(f.lowStockThreshold || 0),
-      });
-    }
-    case 'pay_staff': {
-      const staff = resolveStaffId(f.staff);
-      const amt = +(Number(f.amount) || 0).toFixed(2);
-      if (amt <= 0) throw new Error('Amount must be greater than zero.');
-      return expensesRepo.payStaffSalary({
-        staffId: staff.id,
-        payType: 'amount',
-        amount: amt,
-        payMonth: month,
-        accountId: f.accountId ? Number(f.accountId) : (defaultAcct ? defaultAcct.id : null),
-        notes: f.notes ? String(f.notes).trim() : null,
-        idempotencyKey: `voice_staff_${Date.now()}`,
       });
     }
     default:
