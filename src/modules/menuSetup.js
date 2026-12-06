@@ -10,7 +10,6 @@ import { hydrateItemImages, invalidateItemImage } from './shared/imageCache.js';
 import { searchBarHtml, wireSearchBar } from '../shell/searchBar.js';
 import { renderCategorySidebar } from '../shell/categorySidebar.js';
 import { openExcelImportModal, cleanNumber } from './shared/excelImport.js';
-import { renderViewToggle } from './shared/viewToggle.js';
 
 function money(n) {
   return `Rs. ${Number(n).toFixed(2)}`;
@@ -70,7 +69,7 @@ export function renderMenuSetup() {
   let removeExistingImage = false;
   let variantRows = []; // [{id, label, price}] - working copy while the panel is open
   let nextVariantRowId = 1;
-  let viewMode = 'row'; // 'row' (table, default) | 'box' (cards)
+  const viewMode = 'row'; // one simple list (the Box / Row switch was removed)
 
   root.innerHTML = `
     <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-8 py-5 md:px-12">
@@ -106,7 +105,6 @@ export function renderMenuSetup() {
           class="ripple-host flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-accent-ink shadow-card transition-colors hover:bg-accent-hover">
           <span class="h-4 w-4">+</span> Add Item
         </button>
-        ${renderViewToggle({ mode: viewMode, onChange: (m) => { viewMode = m; renderTable(); } }).html}
       </div>
     </header>
 
@@ -1841,7 +1839,7 @@ export function renderMenuSetup() {
           isAvailable: true,
         });
       },
-      onDone: load,
+      onDone: refresh,
     });
   });
   manageCategoriesBtn.addEventListener('click', () => openManageCategoriesModal());

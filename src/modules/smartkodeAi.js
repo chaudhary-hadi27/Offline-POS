@@ -137,15 +137,22 @@ function compactAxisMoney(n) {
   return String(v);
 }
 
-function speakAssistantText(text) {
-  if (!ttsEnabled || !('speechSynthesis' in window)) return;
+/** Reads a reply aloud. Never throws: speech is a bonus, it must never break the answer itself. */
+function speakAssistantText(text, { enabled = false, lang = 'en' } = {}) {
   try {
+    if (!enabled || !('speechSynthesis' in window) || !String(text || '').trim()) return;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(String(text));
-    u.lang = assistantLang === 'ur' ? 'ur-PK' : 'en-US';
+    u.lang = lang === 'ur' ? 'ur-PK' : 'en-US';
     u.rate = 1;
     window.speechSynthesis.speak(u);
-  } catch {}
+  } catch {
+    /* no voice available on this PC - stay silent */
+  }
+}
+
+function stopAssistantSpeech() {
+  try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
 }
 
 const DATE_RANGES = [
@@ -686,8 +693,8 @@ export function renderSmartKodeAi() {
                 + New Chat
               </button>
               <button type="button" id="ai-tts-toggle"
-                class="ripple-host rounded-lg border border-border bg-surface p-1.5 text-xs text-ink-secondary hover:border-accent/40 hover:text-ink"
-                title="Read assistant replies aloud (off by default)">
+                class="ripple-host rounded-lg border p-1.5 text-xs hover:border-accent/40 ${ttsEnabled ? 'border-accent bg-accent text-black' : 'border-border bg-surface text-ink-secondary hover:text-ink'}"
+                title="${ttsEnabled ? 'Read assistant replies aloud (on)' : 'Read assistant replies aloud (off by default)'}">
                 <span class="block h-3.5 w-3.5">${iconMarkup('speaker')}</span>
               </button>
             </div>
@@ -820,8 +827,10 @@ export function renderSmartKodeAi() {
         ttsBtn.classList.toggle('bg-accent', ttsEnabled);
         ttsBtn.classList.toggle('text-black', ttsEnabled);
         ttsBtn.classList.toggle('border-accent', ttsEnabled);
+        ttsBtn.classList.toggle('bg-surface', !ttsEnabled);
         ttsBtn.classList.toggle('text-ink-secondary', !ttsEnabled);
         ttsBtn.classList.toggle('border-border', !ttsEnabled);
+        if (!ttsEnabled) stopAssistantSpeech();
         ttsBtn.title = ttsEnabled ? 'Read assistant replies aloud (on)' : 'Read assistant replies aloud (off by default)';
       });
     }
@@ -909,7 +918,7 @@ export function renderSmartKodeAi() {
         });
         const goalSuggestion = detectGoalSuggestion(q);
         chatHistory.push({ role: 'assistant', content: res.answer, notice: res.notice || null, goalSuggestion, goalSaved: false });
-        speakAssistantText(res.answer);
+        speakAssistantText(res.answer, { enabled: ttsEnabled, lang: assistantLang });
         persistCurrentThread();
         if (aiStatusMeta && res.usageToday != null) {
           aiStatusMeta.usageToday = res.usageToday;

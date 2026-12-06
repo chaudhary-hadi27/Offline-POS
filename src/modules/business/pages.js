@@ -150,9 +150,9 @@ export function openHistoryPage({ tab = 'petty', preset = 'today', range, todayK
       <div class="flex flex-wrap items-center gap-2">
         ${PRESETS.map((p) => `<button type="button" data-preset="${p.id}" class="${chip(state.preset === p.id, '!py-1.5')}">${p.label}</button>`).join('')}
         ${state.preset === 'custom' ? `
-          <input data-from type="date" value="${state.custom.from}" class="${inputCls} !w-40 !py-1.5" />
+          <input data-from type="date" value="${state.custom.from}" max="${todayKey}" class="${inputCls} !w-40 !py-1.5" />
           <span class="text-ink-muted">to</span>
-          <input data-to type="date" value="${state.custom.to}" class="${inputCls} !w-40 !py-1.5" />` : ''}
+          <input data-to type="date" value="${state.custom.to}" max="${todayKey}" class="${inputCls} !w-40 !py-1.5" />` : ''}
       </div>`;
   }
 
@@ -241,8 +241,16 @@ export function openHistoryPage({ tab = 'petty', preset = 'today', range, todayK
   function wire() {
     page.body.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { state.tab = b.dataset.tab; state.page = 1; load(); }));
     page.body.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => { applyPreset(b.dataset.preset); load(); }));
-    page.body.querySelector('[data-from]')?.addEventListener('change', (e) => { state.custom.from = e.target.value; applyPreset('custom'); load(); });
-    page.body.querySelector('[data-to]')?.addEventListener('change', (e) => { state.custom.to = e.target.value; applyPreset('custom'); load(); });
+    const clampCustom = () => {
+      let { from, to } = state.custom;
+      if (!from || !to) { from = from || to || todayKey; to = to || from; }
+      if (from > todayKey) from = todayKey;
+      if (to > todayKey) to = todayKey;
+      if (to < from) [from, to] = [to, from];
+      state.custom = { from, to };
+    };
+    page.body.querySelector('[data-from]')?.addEventListener('change', (e) => { state.custom.from = e.target.value; clampCustom(); applyPreset('custom'); load(); });
+    page.body.querySelector('[data-to]')?.addEventListener('change', (e) => { state.custom.to = e.target.value; clampCustom(); applyPreset('custom'); load(); });
     page.body.querySelector('[data-kind]')?.addEventListener('change', (e) => { state.kind = e.target.value; state.page = 1; load(); });
     page.body.querySelector('[data-cat]')?.addEventListener('change', (e) => { state.category = e.target.value; state.page = 1; load(); });
     page.body.querySelector('[data-voided]')?.addEventListener('change', (e) => { state.showVoided = e.target.checked; load(); });

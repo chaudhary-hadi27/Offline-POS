@@ -50,11 +50,11 @@ function wireAmount(root, onChange = () => {}) {
 }
 
 /* ------------------------------------------------------------------ Petty */
-export function openPettyDialog({ mode = 'spend', balance = 0, boxCash = null, onSaved }) {
+export function openPettyDialog({ mode = 'spend', balance = 0, boxCash = null, date = undefined, onSaved }) {
   let kind = mode; // topup | spend | return
   let source = 'petty'; // petty | box (spend only)
   let category = '';
-  const dlg = openDialog({ title: 'Petty Cash', maxWidth: 'max-w-2xl' });
+  const dlg = openDialog({ title: 'Petty Cash', subtitle: date ? `Entry for ${fmtDate(date)}` : undefined, maxWidth: 'max-w-2xl' });
 
   function paint() {
     const isSpend = kind === 'spend';
@@ -64,7 +64,7 @@ export function openPettyDialog({ mode = 'spend', balance = 0, boxCash = null, o
           .map(([k, a]) => `<button type="button" data-kind="${k}" class="${chip(kind === k)}">${a}</button>`).join('')}
       </div>
       <div class="mb-4 flex items-center justify-between rounded-xl border border-border bg-surface-raised px-4 py-2.5 text-sm">
-        <span class="font-semibold text-ink-secondary">In petty cash now</span>
+        <span class="font-semibold text-ink-secondary">${date ? 'In petty cash that day' : 'In petty cash now'}</span>
         <span class="font-extrabold text-ink">${money(balance)}</span>
       </div>
       ${amountField()}
@@ -118,11 +118,14 @@ export function openPettyDialog({ mode = 'spend', balance = 0, boxCash = null, o
       const amount = amt.get();
       if (!(amount > 0)) return showErr('Please enter the amount.');
       if (isSpend && !category) return showErr('Please choose what the money was spent on.');
+      if (((isSpend && source === 'petty') || kind === 'return') && amount > balance) return showErr(`Petty cash has only Rs ${Math.max(0, balance).toLocaleString('en-PK')}.`);
+      if (boxCash != null && (kind === 'topup' || (isSpend && source === 'box')) && amount > boxCash + 0.5) return showErr(`The cash box should only have Rs ${Math.max(0, Math.round(boxCash)).toLocaleString('en-PK')}.`);
       save.disabled = true;
       try {
         await posApi.business.addPetty({
           kind: isSpend ? (source === 'box' ? 'till_spend' : 'spend') : kind,
           amount,
+          date,
           category: isSpend ? category : undefined,
           note: dlg.body.querySelector('[data-note]').value,
           paidTo: dlg.body.querySelector('[data-paidto]')?.value,
@@ -156,20 +159,39 @@ export function openOpeningDialog({ date, current, suggested, estimated = false,
     ${amountField(current != null ? String(Math.round(current)) : '')}
     ${suggested != null ? `<button type="button" data-use-sug class="${btnSecondary} mt-3 w-full">${estimated ? 'Use estimate' : "Use yesterday's closing"}: ${money(suggested)}</button>
     ${estimated ? '<p class="mt-2 text-xs text-ink-secondary">An earlier day was not counted, so this is an estimate (last counted cash + sales - expenses).</p>' : ''}` : ''}
+    <div data-gap class="mt-3 hidden rounded-xl border border-warning/50 bg-warning-soft px-3 py-2.5 text-sm text-ink">
+      <p data-gap-text class="font-semibold"></p>
+      <label class="mt-2 flex cursor-pointer items-center gap-2 text-xs font-bold"><input data-gap-ok type="checkbox" class="h-4 w-4 accent-[var(--accent)]" /> I checked the cash. Save this amount anyway.</label>
+    </div>
     <p data-err class="mt-3 hidden rounded-xl bg-danger-soft px-3 py-2 text-sm font-semibold text-danger"></p>
     <div class="mt-5 flex justify-end gap-2"><button type="button" data-cancel class="${btnSecondary}">Cancel</button><button type="button" data-save class="${btnPrimary}">Save Opening Cash</button></div>`;
-  const amt = wireAmount(dlg.body);
+  const gapEl = dlg.body.querySelector('[data-gap]');
+  const gapText = dlg.body.querySelector('[data-gap-text]');
+  const gapOk = dlg.body.querySelector('[data-gap-ok]');
+  const entered = () => dlg.body.querySelector('[data-amt]').value !== '';
+  // Live check BEFORE saving: a number different from the last counted cash is a "previous difference".
+  const checkGap = (n) => {
+    const diff = suggested != null && entered() ? Math.round((n - suggested) * 100) / 100 : 0;
+    const show = Math.abs(diff) >= 0.5;
+    gapEl.classList.toggle('hidden', !show);
+    if (show) gapText.textContent = `This is ${money(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${estimated ? 'the estimate' : "yesterday's closing"} (${money(suggested)}). Cash may be missing or added outside the system.`;
+    else gapOk.checked = false;
+    return show;
+  };
+  const amt = wireAmount(dlg.body, checkGap);
   dlg.body.querySelector('[data-use-sug]')?.addEventListener('click', () => amt.set(Math.round(suggested)));
   dlg.body.querySelector('[data-cancel]').addEventListener('click', () => dlg.close());
   dlg.body.querySelector('[data-save]').addEventListener('click', async () => {
+    const err = dlg.body.querySelector('[data-err]');
+    err.classList.add('hidden');
     try {
-      await posApi.business.setOpening({ date, amount: amt.get() });
+      if (!entered()) throw new Error('Please enter the opening cash.');
+      if (checkGap(amt.get()) && !gapOk.checked) throw new Error('The amount differs from the last counted cash. Tick "I checked the cash" to save it.');
+      await posApi.business.setOpening({ date, amount: amt.get(), confirmGap: gapOk.checked });
       toaster.success('Opening cash saved.');
       dlg.close();
       onSaved?.();
-    } catch (e) {
-      const el = dlg.body.querySelector('[data-err]'); el.textContent = e.message; el.classList.remove('hidden');
-    }
+    } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
   });
   setTimeout(() => dlg.body.querySelector('[data-amt]')?.focus(), 30);
 }

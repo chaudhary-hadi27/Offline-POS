@@ -88,6 +88,29 @@ await tick(30);
 click($('[data-done]', dlg));
 await tick(250);
 ok('page shows at most 5 item rows', page.querySelectorAll('[data-row-menu]').length <= 5 && page.querySelectorAll('[data-row-menu]').length > 0);
+// ---- Round 4: petty cash in the hero row, icon view toggle, cash box checks
+ok('old Orders / Cash Received boxes are gone', !/Cash Received/.test(txt()) && !/Tap to see every order, cash received/.test(txt()));
+ok('Petty Cash is gone from Cash & Sales', !$('[data-act="petty-topup"]', page) && !$('[data-act="petty-spend"]', page) && !/Petty Cash/.test(txt()));
+{
+  const sec = [...page.querySelectorAll('section')];
+  const iCash = sec.findIndex((x) => /Cash Box/.test(x.querySelector('h2')?.textContent || ''));
+  const iItems = sec.findIndex((x) => x.querySelector('h2')?.textContent.trim() === 'Items');
+  const iGraph = sec.findIndex((x) => /Sales Graph/.test(x.querySelector('h2')?.textContent || ''));
+  ok('order on the page: Cash Box, then Items, then Graph (no side column)', iCash >= 0 && iCash < iItems && iItems < iGraph && !page.querySelector('aside'), `${iCash},${iItems},${iGraph}`);
+}
+const tog = $('[data-view-toggle]', page);
+ok('view toggle uses icons, not the words Box / Row', !!tog && tog.querySelectorAll('svg').length === 2 && !/Box|Row/.test(tog.textContent.trim()));
+click($('[data-view="box"]', page));
+await tick(30);
+ok('Box view really switches the items to cards', !page.innerHTML.includes('grid-cols-[1fr_5rem_8rem_2.5rem] items-center') && page.querySelectorAll('[data-row-menu]').length > 0 && $('[data-view="box"]', page).getAttribute('aria-pressed') === 'true');
+click($('[data-view="row"]', page));
+await tick(30);
+ok('Row view switches back to the list', page.innerHTML.includes('grid-cols-[1fr_5rem_8rem_2.5rem] items-center') && $('[data-view="row"]', page).getAttribute('aria-pressed') === 'true');
+ok('custom date inputs cannot pick the future', (() => { click($('[data-preset="custom"]', page)); return true; })());
+await tick(30);
+ok('custom dates have a max (today)', !!$('[data-from]', page)?.getAttribute('max') && !!$('[data-to]', page)?.getAttribute('max'));
+click($('[data-preset="today"]', page));
+await tick(30);
 ok('View All is offered', !!$('[data-act="view-all"]', page));
 click($('[data-act="view-all"]', page));
 await tick(80);
@@ -115,27 +138,6 @@ ok('list shows note-by-note counts', /× 5,000|1 × 5,000/.test(full.textContent
 click($('[data-fp="close"]', full));
 await tick(40);
 
-// petty cash popup
-click($('[data-act="petty-spend"]', page));
-await tick(60);
-dlg = document.querySelector('.fixed.inset-0.z-\\[60\\]');
-ok('Spend popup has common categories and quick amounts', !!dlg && /Tea & Snacks/.test(dlg.textContent) && /Gas Cylinder/.test(dlg.textContent) && /\+500/.test(dlg.textContent));
-ok('petty popup has no Roman Urdu', !/Peshgi|Chai|Safai|Kiraya/.test(dlg.textContent));
-click($('[data-quick="500"]', dlg));
-click($('[data-cat="Tea & Snacks"]', dlg));
-click($('[data-save]', dlg));
-await tick(120);
-ok('saving closes the popup', !document.querySelector('.fixed.inset-0.z-\\[60\\]'));
-
-// history
-click($('[data-act="history-petty"]', page));
-await tick(150);
-const hist = document.querySelector('.fixed.inset-0.z-40');
-ok('View History opens a full page with filters', !!hist && /Show cancelled/.test(hist.textContent) && /Last 7 Days/.test(hist.textContent));
-ok('history lists the new entry', /Tea & Snacks/.test(hist.textContent));
-click($('[data-fp="close"]', hist));
-await tick(150);
-
 // count cash
 click($('[data-act="close-day"]', page));
 await tick(60);
@@ -160,6 +162,27 @@ const acct = renderAccounts();
 document.body.appendChild(acct);
 await tick(200);
 ok('Accounts page lists accounts with received amounts', /Cash in Hand/.test(acct.textContent) && /JazzCash/.test(acct.textContent) && /Received/.test(acct.textContent));
+ok('Petty Cash is an account on the Accounts page', /Petty Cash/.test(acct.textContent) && !!$('[data-petty="spend"]', acct) && !!$('[data-petty="topup"]', acct));
+click($('[data-petty="spend"]', acct));
+await tick(60);
+dlg = document.querySelector('.fixed.inset-0.z-\\[60\\]');
+ok('Spend popup has common categories and quick amounts', !!dlg && /Tea & Snacks/.test(dlg.textContent) && /Gas Cylinder/.test(dlg.textContent) && /\+500/.test(dlg.textContent));
+ok('petty popup has no Roman Urdu', !/Peshgi|Chai|Safai|Kiraya/.test(dlg.textContent));
+click($('[data-save]', dlg));
+await tick(40);
+ok('petty popup validates (amount required)', /enter the amount/.test(dlg.textContent));
+click($('[data-quick="500"]', dlg));
+click($('[data-cat="Tea & Snacks"]', dlg));
+click($('[data-save]', dlg));
+await tick(120);
+ok('saving closes the popup', !document.querySelector('.fixed.inset-0.z-\\[60\\]'));
+click($('[data-petty="history"]', acct));
+await tick(150);
+const hist = document.querySelector('.fixed.inset-0.z-40');
+ok('View History opens a full page with filters', !!hist && /Show cancelled/.test(hist.textContent) && /Last 7 Days/.test(hist.textContent));
+ok('history lists the new entry', /Tea & Snacks/.test(hist.textContent));
+click($('[data-fp="close"]', hist));
+await tick(150);
 click($('[data-add]', acct));
 await tick(40);
 let ad = document.querySelector('.fixed.inset-0.z-\\[60\\]');

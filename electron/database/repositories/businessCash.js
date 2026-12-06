@@ -71,14 +71,26 @@ function listDateKeys(from, to) {
 }
 
 /** { from, to } business dates -> naive-local start/end strings covering them fully. */
-function rangeOf(from, to) {
-  const startMin = getDayStartMinutes();
-  const f = from || businessKeyOf(new Date(), startMin);
-  const t = to || f;
-  if (t < f) throw new Error('"To" date cannot be before "From" date.');
+function rawRange(f, t, startMin = getDayStartMinutes()) {
   const start = dayStart(f, startMin);
   const end = new Date(dayStart(addDays(t, 1), startMin).getTime() - 1000);
   return { from: f, to: t, startMin, startLocal: localStamp(start), endLocal: localStamp(end) };
+}
+
+/** { from, to } business dates -> naive-local start/end strings covering them fully (validated for user input). */
+function rangeOf(from, to) {
+  const startMin = getDayStartMinutes();
+  const today = businessKeyOf(new Date(), startMin);
+  const f = from || today;
+  let t = to || f;
+  parseKey(f);
+  parseKey(t);
+  if (t < f) throw new Error('"To" date cannot be before "From" date.');
+  if (f > today) throw new Error('"From" date is in the future. Please choose today or an earlier day.');
+  if (t > today) t = today; // days that have not started have nothing to show
+  const span = (dayStart(t, startMin).getTime() - dayStart(f, startMin).getTime()) / 86400000;
+  if (span > 366) throw new Error('Please choose a period of one year or less.');
+  return rawRange(f, t, startMin);
 }
 
 // -------------------------------------------------------------------- SQL bits
@@ -279,17 +291,28 @@ function addPetty({ kind, amount, category, note, paidTo, date, time, fromImport
   const amt = round2(amount);
   if (!(amt > 0)) throw new Error('Amount must be greater than zero.');
   if (amt > 10000000) throw new Error('Amount looks too large. Please re-check.');
-  const cat = String(category || '').trim() || (kind === 'topup' ? 'From Cash Box' : kind === 'return' ? 'Back to Cash Box' : 'Other');
+  if (String(note || '').length > 120) throw new Error('Note is too long (120 letters at most).');
+  if (String(paidTo || '').length > 60) throw new Error('"Paid to" is too long (60 letters at most).');
+  const cat = String(category || '').trim().slice(0, 40) || (kind === 'topup' ? 'From Cash Box' : kind === 'return' ? 'Back to Cash Box' : 'Other');
   const startMin = getDayStartMinutes();
-  const stamp = stampInBusinessDay(date, time, startMin);
+  const todayKey = businessKeyOf(new Date(), startMin);
+  if (date) assertNotFuture(date, startMin, 'Cannot add petty cash');
+  let stamp = stampInBusinessDay(date, time, startMin);
+  // A live entry for a PAST day without a time is recorded at the END of that day,
+  // so the balance check sees everything that happened during that day.
+  if (date && !time && date !== todayKey && !fromImport) {
+    stamp = new Date(dayStart(addDays(date, 1), startMin).getTime() - 60 * 1000);
+  }
+  if (stamp.getTime() > Date.now() + 60 * 1000) throw new Error('Time is in the future. Please choose a time that has already passed.');
   const bizDate = businessKeyOf(stamp, startMin);
 
   // Guard rail: spending more than what is in petty cash is almost always a typo.
+  // Checked at the entry's own time AND now, so a back-dated entry can never leave petty cash negative later.
   // (Skipped for Excel imports of old records - those are history, not live cash.)
   if ((kind === 'spend' || kind === 'return') && !fromImport) {
-    const bal = pettyBalance(null);
+    const bal = Math.min(pettyBalance(localStamp(stamp)), pettyBalance(null));
     if (amt > bal + 0.001) {
-      throw new Error(`Petty cash only has Rs ${bal.toLocaleString('en-PK')}. Top it up first, or choose "From Cash Box".`);
+      throw new Error(`Petty cash only has Rs ${Math.max(0, bal).toLocaleString('en-PK')}${date && date !== todayKey ? ' for that day' : ''}. Top it up first, or choose "Cash Box".`);
     }
   }
 
@@ -340,8 +363,9 @@ function addPetty({ kind, amount, category, note, paidTo, date, time, fromImport
 }
 
 function voidPetty({ id, reason }) {
-  const why = String(reason || '').trim();
+  const why = String(reason || '').trim().slice(0, 160);
   if (!why) throw new Error('Please write why this entry is being cancelled.');
+  if (!Number.isInteger(Number(id))) throw new Error('Entry not found.');
   const db = getDb();
   const row = db.prepare('SELECT * FROM petty_entries WHERE id = ?').get(id);
   if (!row) throw new Error('Entry not found.');
@@ -456,7 +480,7 @@ function carryForward(key, startMin) {
 
 /** Everything that moves the cash box for ONE business day. */
 function dayMovements(key, startMin) {
-  const r = rangeOf(key, key);
+  const r = rawRange(key, key, startMin);
   const db = getDb();
   const sales = db
     .prepare(
@@ -489,7 +513,8 @@ function dayMovements(key, startMin) {
 function computeDay(key, startMin) {
   const row = getCashDayRow(key);
   const mv = dayMovements(key, startMin);
-  const carry = row ? null : carryForward(key, startMin);
+  const ref = carryForward(key, startMin); // what the box should hold when this day starts
+  const carry = row ? null : ref;
   const suggestedOpening = carry ? carry.amount : null;
   const openingSet = !!row;
   const opening = row ? Number(row.opening_cash) : suggestedOpening ?? 0;
@@ -501,6 +526,10 @@ function computeDay(key, startMin) {
     suggestedOpening,
     suggestedEstimated: !!carry?.estimated,
     suggestedFrom: carry?.from || null,
+    // Opening typed by the owner vs. what the last counted cash says it should be.
+    expectedOpening: ref ? ref.amount : null,
+    openingGap: row && ref ? round2(Number(row.opening_cash) - ref.amount) : null,
+    openingGapEstimated: !!ref?.estimated,
     opening: round2(opening),
     ...mv,
     expected,
@@ -515,11 +544,34 @@ function computeDay(key, startMin) {
   };
 }
 
-function setOpening({ date, amount }) {
+function assertNotFuture(key, startMin, what) {
+  parseKey(key);
+  if (key > businessKeyOf(new Date(), startMin)) throw new Error(`${what} - that business day has not started yet.`);
+}
+
+function setOpening({ date, amount, confirmGap = false } = {}) {
   const amt = round2(amount);
-  if (!(amt >= 0)) throw new Error('Opening cash cannot be negative.');
+  if (!Number.isFinite(amt)) throw new Error('Please enter the opening cash.');
+  if (amt < 0) throw new Error('Opening cash cannot be negative.');
+  if (amt > 100000000) throw new Error('Amount looks too large. Please re-check.');
   const startMin = getDayStartMinutes();
   const key = date || businessKeyOf(new Date(), startMin);
+  assertNotFuture(key, startMin, 'Cannot set opening cash');
+
+  const existing = getCashDayRow(key);
+  if (existing && existing.counted_cash != null) {
+    throw new Error('This day is already counted. Re-open it first, then change the opening cash.');
+  }
+  // Opening must continue from the last counted cash. A different number is a "previous difference"
+  // - allowed only when the owner confirms it on purpose.
+  const ref = carryForward(key, startMin);
+  const gap = ref ? round2(amt - ref.amount) : 0;
+  if (ref && Math.abs(gap) >= 0.5 && !confirmGap) {
+    throw new Error(
+      `Opening Rs ${amt.toLocaleString('en-PK')} is Rs ${Math.abs(gap).toLocaleString('en-PK')} ${gap > 0 ? 'more' : 'less'} than expected ` +
+      `(Rs ${ref.amount.toLocaleString('en-PK')}, ${ref.estimated ? 'estimated from the days after the last count' : 'last counted cash'}). Check it, or confirm to save anyway.`
+    );
+  }
   getDb()
     .prepare(
       `INSERT INTO cash_days (business_date, opening_cash, opened_at, updated_at)
@@ -527,16 +579,28 @@ function setOpening({ date, amount }) {
        ON CONFLICT(business_date) DO UPDATE SET opening_cash = @amt, updated_at = datetime('now')`
     )
     .run({ key, amt });
-  logAudit({ action: 'CASH_OPENING_SET', entityType: 'cash_day', entityId: null, summary: `Opening cash for ${key}: Rs ${amt}`, details: { date: key, amount: amt } });
+  logAudit({
+    action: 'CASH_OPENING_SET',
+    entityType: 'cash_day',
+    entityId: null,
+    summary: `Opening cash for ${key}: Rs ${amt}${Math.abs(gap) >= 0.5 ? ` (differs from expected Rs ${ref.amount} by Rs ${gap})` : ''}`,
+    details: { date: key, amount: amt, expected: ref ? ref.amount : null, gap },
+  });
   return computeDay(key, startMin);
 }
 
 function closeDay({ date, counted, reason, note }) {
   const amt = round2(counted);
-  if (!(amt >= 0)) throw new Error('Counted cash cannot be negative.');
+  if (counted === '' || counted == null || !Number.isFinite(amt)) throw new Error('Please enter the counted cash.');
+  if (amt < 0) throw new Error('Counted cash cannot be negative.');
+  if (amt > 100000000) throw new Error('Amount looks too large. Please re-check.');
   const startMin = getDayStartMinutes();
   const key = date || businessKeyOf(new Date(), startMin);
+  assertNotFuture(key, startMin, 'Cannot count cash');
   const day = computeDay(key, startMin);
+  if (!day.openingSet && day.suggestedOpening == null) {
+    throw new Error('Please set the opening cash for this day first (Cash Box > Opening), then count.');
+  }
   const diff = round2(amt - day.expected);
   if (Math.abs(diff) >= 0.5 && !String(reason || '').trim()) {
     throw new Error('Cash does not match. Please choose a reason for the difference.');
@@ -548,7 +612,7 @@ function closeDay({ date, counted, reason, note }) {
        ON CONFLICT(business_date) DO UPDATE SET counted_cash = @amt, expected_at_close = @expected, diff_reason = @reason, diff_note = @note,
          closed_at = datetime('now'), updated_at = datetime('now')`
     )
-    .run({ key, opening: day.opening, amt, expected: day.expected, reason: String(reason || '').trim() || null, note: String(note || '').trim() || null });
+    .run({ key, opening: day.opening, amt, expected: day.expected, reason: String(reason || '').trim().slice(0, 80) || null, note: String(note || '').trim().slice(0, 160) || null });
   logAudit({
     action: 'CASH_DAY_CLOSED',
     entityType: 'cash_day',
@@ -562,6 +626,9 @@ function closeDay({ date, counted, reason, note }) {
 function reopenDay({ date }) {
   const startMin = getDayStartMinutes();
   const key = date || businessKeyOf(new Date(), startMin);
+  parseKey(key);
+  const row = getCashDayRow(key);
+  if (!row || row.counted_cash == null) throw new Error('This day is not counted, so there is nothing to re-open.');
   getDb()
     .prepare(`UPDATE cash_days SET counted_cash = NULL, expected_at_close = NULL, diff_reason = NULL, diff_note = NULL, closed_at = NULL, updated_at = datetime('now') WHERE business_date = ?`)
     .run(key);
@@ -584,6 +651,7 @@ function createMissingOrder({ date, time, lines, amount, note, orderType = 'Take
   if (!useLines.length) {
     const amt = round2(amount);
     if (!(amt > 0)) throw new Error('Add at least one item, or enter the amount received.');
+    if (amt > 10000000) throw new Error('Amount looks too large. Please re-check.');
     useLines = [{ itemId: null, name: String(note || '').trim() || 'Manual sale (missed entry)', quantity: 1, unitPrice: amt }];
   }
   const order = createOrder({
@@ -636,7 +704,21 @@ function getOverview({ from, to, category = null } = {}) {
   const last = days[days.length - 1];
   const closedDays = days.filter((d) => d.counted != null);
   const sum = (arr, f) => round2(arr.reduce((s, x) => s + f(x), 0));
+  // The day just before the period: its counted cash and difference ("previous difference").
+  const prevDay = computeDay(addDays(range.from, -1), startMin);
+  const previous = prevDay.counted != null || prevDay.activity
+    ? { date: prevDay.date, counted: prevDay.counted, expected: prevDay.expected, difference: prevDay.difference, reason: prevDay.reason }
+    : null;
+  // For a multi-day period the days chain together (each opening = the cash counted the day before),
+  // so differences found on earlier days are already inside the last day's expected cash.
+  const flowSum = sum(days, (d) => d.cashSales) - sum(days, (d) => d.toPetty) + sum(days, (d) => d.fromPetty) - sum(days, (d) => d.directSpend);
+  const carriedAdjust = round2(last.expected - (first.opening + flowSum));
   const cashBox = {
+    previous,
+    openingGap: first.openingGap,
+    openingGapEstimated: first.openingGapEstimated,
+    expectedOpening: first.expectedOpening,
+    carriedAdjust: days.length > 1 && Math.abs(carriedAdjust) >= 0.5 ? carriedAdjust : 0,
     isSingleDay: days.length === 1,
     opening: first.opening,
     openingSet: first.openingSet,
@@ -807,7 +889,16 @@ function accountSummary({ from, to } = {}) {
         ORDER BY a.is_default DESC, a.type ASC, a.name ASC`
     )
     .all({ startLocal: range.startLocal, endLocal: range.endLocal });
-  return { range: { from: range.from, to: range.to }, accounts: rows.map((r) => ({ ...r, received: round2(r.received), orders: Number(r.orders) })) };
+  const today = businessKeyOf(new Date(), range.startMin);
+  return {
+    range: { from: range.from, to: range.to },
+    accounts: rows.map((r) => ({ ...r, received: round2(r.received), orders: Number(r.orders) })),
+    // Petty cash is an account too: balance now, top-ups and spending in the period.
+    petty: pettySummary(range),
+    boxCash: computeDay(today, range.startMin).expected,
+    boxOpeningReady: (() => { const d = computeDay(today, range.startMin); return d.openingSet || d.suggestedOpening != null; })(),
+    today,
+  };
 }
 
 // -------------------------------------------------------------------- alerts

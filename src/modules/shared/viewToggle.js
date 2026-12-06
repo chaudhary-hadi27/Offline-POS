@@ -1,44 +1,45 @@
 'use strict';
 
-import { chip } from './ui.js';
+import { iconMarkup } from '../../shell/icons.js';
 
 /**
- * Shared view-mode toggle: "Box wise" (cards) / "Row wise" (table list).
- * Returns { html, on } where `on` is 'box' | 'row'.
- * Caller renders html where the toggle should live and switches the list
- * between card grid and table rows based on the returned `mode`.
+ * Shared view-mode toggle: icon buttons - grid icon = "Box" (cards), list icon = "Row" (table list).
+ * Returns { html, on }. The html has NO behaviour by itself: after putting it in the page call
+ * wireViewToggle(container, { mode, onChange }) so the buttons really switch the view.
  *
  * @param {object} o
  * @param {string} o.mode - current mode 'box' | 'row'
- * @param {(mode:string)=>void} o.onChange - called when user switches
- * @param {string} [o.label] - aria / tooltip label
  */
-export function renderViewToggle({ mode = 'box', onChange } = {}) {
+const BTN = 'ripple-host flex h-9 w-9 items-center justify-center rounded-lg transition-colors';
+const on = 'bg-accent text-accent-ink';
+const off = 'text-ink-secondary hover:bg-surface-hover hover:text-ink';
+
+export function renderViewToggle({ mode = 'box' } = {}) {
   const isBox = mode === 'box';
   const html = `
-    <div class="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface-raised px-0.5 py-0.5 text-xs font-bold text-ink-secondary">
-      <button type="button" data-view="box"
-        class="ripple-host rounded-lg px-3 py-1.5 transition-colors ${isBox ? 'bg-accent text-accent-ink border-accent' : 'text-ink hover:bg-surface-hover hover:border-accent/40'}">
-        Box
-      </button>
-      <button type="button" data-view="row"
-        class="ripple-host rounded-lg px-3 py-1.5 transition-colors ${!isBox ? 'bg-accent text-accent-ink border-accent' : 'text-ink hover:bg-surface-hover hover:border-accent/40'}">
-        Row
-      </button>
+    <div data-view-toggle role="group" aria-label="View style" class="inline-flex items-center gap-1 rounded-xl border border-border bg-surface-raised p-0.5">
+      <button type="button" data-view="box" title="Box view" aria-label="Box view" aria-pressed="${isBox}" class="${BTN} ${isBox ? on : off}"><span class="h-5 w-5">${iconMarkup('viewGrid')}</span></button>
+      <button type="button" data-view="row" title="Row view" aria-label="Row view" aria-pressed="${!isBox}" class="${BTN} ${!isBox ? on : off}"><span class="h-5 w-5">${iconMarkup('viewList')}</span></button>
     </div>`;
   return { html, on: isBox ? 'box' : 'row' };
 }
 
-export function wireViewToggle(el, { mode, onChange }) {
-  el.querySelectorAll('[data-view]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const next = b.dataset.view;
-      if (next === mode) return;
-      el.querySelectorAll('[data-view]').forEach((x) => {
-        const active = x.dataset.view === next;
-        x.className = `ripple-host rounded-lg px-3 py-1.5 transition-colors ${active ? 'bg-accent text-accent-ink border-accent' : 'text-ink hover:bg-surface-hover hover:border-accent/40'}`;
+/** Makes the toggle(s) inside `el` work. Keeps its own current mode, so it is safe to call once per render. */
+export function wireViewToggle(el, { mode = 'box', onChange } = {}) {
+  let current = mode;
+  el.querySelectorAll('[data-view-toggle]').forEach((group) => {
+    group.querySelectorAll('[data-view]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const next = b.dataset.view;
+        if (next === current) return;
+        current = next;
+        group.querySelectorAll('[data-view]').forEach((x) => {
+          const active = x.dataset.view === next;
+          x.className = `${BTN} ${active ? on : off}`;
+          x.setAttribute('aria-pressed', String(active));
+        });
+        onChange?.(next);
       });
-      onChange(next);
     });
   });
 }

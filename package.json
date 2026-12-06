@@ -89,5 +89,11 @@
       "perMachine": true
     },
     "afterPack": "scripts/after-pack-fuses.js"
+  },
+  "allowScripts": {
+    "better-sqlite3@11.10.0": true,
+    "electron@31.7.7": true,
+    "esbuild@0.21.5": true,
+    "puppeteer@24.38.0": true
   }
 }

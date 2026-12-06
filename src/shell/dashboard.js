@@ -5,67 +5,42 @@ import { iconMarkup } from './icons.js';
 import { attachRippleAll } from './ripple.js';
 import { posApi } from './posApi.js';
 import { moduleText } from './lang.js';
-import { cardDecorSvg } from '../modules/shared/bentoCard.js';
 
+// One fitting icon per dashboard box (shown big, top right).
+const DASH_ICON = {
+  'new-order': 'cart',
+  'menu-setup': 'utensils',
+  'order-history': 'history',
+  customers: 'users',
+  business: 'banknote',
+  accounts: 'bank',
+  'whatsapp-deals': 'whatsapp',
+  settings: 'settings',
+};
+
+/** Every dashboard box is yellow. Big icon top right, name + hint bottom left. No decoration lines. */
 function moduleCard(mod) {
-  const isHero = mod.id === 'new-order';
-
-  if (isHero) {
-    return `
-      <button
-        type="button"
-        data-module-id="${mod.id}"
-        class="module-card ripple-host group relative flex min-h-[146px] flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-accent-hover/40
-               bg-accent p-5 text-left text-accent-ink shadow-card transition-all duration-200 ease-ubuntu
-               hover:-translate-y-0.5 hover:bg-accent-hover hover:shadow-card-hover active:translate-y-0
-               focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-      >
-        ${cardDecorSvg(mod.id)}
-        <div class="relative z-10 flex w-full items-start justify-between gap-3">
-          <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-ink text-accent shadow-sm transition-transform duration-200 group-hover:scale-105">
-            <span class="h-5 w-5">${iconMarkup(mod.icon)}</span>
-          </span>
-          <span class="flex items-center gap-1 rounded-full bg-accent-ink/15 px-2.5 py-0.5 text-[11px] font-bold text-accent-ink">
-            Active
-          </span>
-        </div>
-        <div class="relative z-10">
-          <span class="block font-display text-base font-extrabold text-accent-ink">${moduleText(mod)}</span>
-          <span class="mt-0.5 block text-xs font-semibold text-accent-ink/80">${moduleText(mod, { subtitle: true })}</span>
-        </div>
-      </button>
-    `;
-  }
-
-  const lockBadge = mod.secured
-    ? `<span class="flex h-5 w-5 items-center justify-center rounded-full bg-accent/15 text-accent" title="PIN / Lock Protected">
-         <span class="h-3 w-3">${iconMarkup('lock')}</span>
-       </span>`
+  const icon = DASH_ICON[mod.id] || mod.icon;
+  const lock = mod.secured
+    ? `<span class="absolute -bottom-1 -left-1 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-accent-ink ring-2 ring-accent-ink" title="PIN / Lock Protected"><span class="h-3 w-3">${iconMarkup('lock')}</span></span>`
     : '';
-
   return `
     <button
       type="button"
       data-module-id="${mod.id}"
-      class="module-card ripple-host group relative flex min-h-[146px] flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-border
-             bg-surface p-5 text-left shadow-card transition-all duration-200 ease-ubuntu
-             hover:-translate-y-0.5 hover:border-accent/60 hover:bg-surface-elevated hover:shadow-card-hover active:translate-y-0
+      class="module-card ripple-host group relative flex min-h-[164px] flex-col justify-between gap-4 overflow-hidden rounded-2xl bg-accent p-5 text-left text-accent-ink shadow-card
+             transition-all duration-200 ease-ubuntu hover:-translate-y-0.5 hover:bg-accent-hover hover:shadow-card-hover active:translate-y-0
              focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
     >
-      ${cardDecorSvg(mod.id)}
-      <div class="relative z-10 flex w-full items-start justify-between gap-3">
-        <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-raised text-accent ring-1 ring-border transition-colors group-hover:bg-accent group-hover:text-accent-ink group-hover:ring-accent">
-          <span class="h-5 w-5">${iconMarkup(mod.icon)}</span>
-        </span>
-        <div class="flex items-center gap-1.5">
-          ${lockBadge}
-          <span class="h-4 w-4 text-ink-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent">${iconMarkup('chevronRight')}</span>
-        </div>
-      </div>
-      <div class="relative z-10">
-        <span class="block font-display text-[15px] font-bold text-ink">${moduleText(mod)}</span>
-        <span class="mt-0.5 block text-xs text-ink-secondary">${moduleText(mod, { subtitle: true })}</span>
-      </div>
+      <span class="absolute right-4 top-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-ink text-accent shadow-sm transition-transform duration-200 group-hover:scale-110">
+        <span class="h-7 w-7">${iconMarkup(icon)}</span>
+        ${lock}
+      </span>
+      <span></span>
+      <span class="relative z-10 block">
+        <span class="block font-display text-2xl font-extrabold leading-tight tracking-tight text-accent-ink">${moduleText(mod)}</span>
+        <span class="mt-1 block text-xs font-medium leading-snug text-accent-ink/60">${moduleText(mod, { subtitle: true })}</span>
+      </span>
     </button>
   `;
 }

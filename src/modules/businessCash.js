@@ -8,7 +8,7 @@ import { exportToXlsxWorkbook } from '../shell/exportReport.js';
 import { takeIntent } from '../shell/navIntent.js';
 import { openExcelImportModal, cleanDate, cleanNumber } from './shared/excelImport.js';
 import { renderStatCard } from './shared/dashboardStat.js';
-import { renderViewToggle } from './shared/viewToggle.js';
+import { renderViewToggle, wireViewToggle } from './shared/viewToggle.js';
 import {
   esc, money, signedMoney, fmtDate, fmtTime12, fmtStamp, openDialog, chip, btnPrimary, btnSecondary, inputCls,
   KIND_LABEL, PRESETS, rangeForPreset, periodLabel,
@@ -31,7 +31,7 @@ export function renderBusinessCash({ onNavigate } = {}) {
   root.innerHTML = '<div class="flex h-full items-center justify-center text-sm text-ink-muted">Loading...</div>';
 
   // picks = category names the owner added (starts EMPTY). hidden = item keys hidden from this page.
-  const S = { dayStart: '00:00', todayKey: '', preset: 'today', custom: {}, range: null, cat: '', data: null, items: [], picks: [], hidden: new Set(), menuRow: null, viewMode: 'box' };
+  const S = { dayStart: '00:00', todayKey: '', preset: 'today', custom: {}, range: null, cat: '', data: null, items: [], picks: [], hidden: new Set(), menuRow: null, viewMode: 'row', reqId: 0 };
 
   /* --------------------------------------------------------------- data */
   async function boot() {
@@ -54,11 +54,20 @@ export function renderBusinessCash({ onNavigate } = {}) {
   const saveHidden = () => saveSetting('biz_hidden_items', [...S.hidden]);
 
   async function load() {
+    // Business day can roll over while the page stays open: re-check it on every load.
+    const nowKey = businessDateKey(new Date(), S.dayStart);
+    if (nowKey !== S.todayKey) {
+      S.todayKey = nowKey;
+      if (S.preset !== 'custom') S.range = rangeForPreset(S.preset, S.todayKey, S.custom);
+    }
+    if (S.range.to > S.todayKey) S.range = { from: S.range.from > S.todayKey ? S.todayKey : S.range.from, to: S.todayKey };
+    const myReq = ++S.reqId; // quick filter clicks: only the LAST answer may draw
     try {
       const [data, items] = await Promise.all([
         posApi.business.overview({ from: S.range.from, to: S.range.to, category: S.cat || null }),
         posApi.business.items({ from: S.range.from, to: S.range.to }),
       ]);
+      if (myReq !== S.reqId) return;
       S.data = data;
       S.items = items.items;
       const menuCats = [...new Set(S.items.map((i) => i.category))];
@@ -66,7 +75,9 @@ export function renderBusinessCash({ onNavigate } = {}) {
       S.picks = S.picks.filter((n) => menuCats.includes(n)); // a category deleted from the menu drops out
       if (S.cat && !S.picks.includes(S.cat)) S.cat = '';
     } catch (e) {
-      root.innerHTML = `<div class="m-auto max-w-md rounded-2xl border border-border bg-surface p-8 text-center"><p class="font-bold text-danger">Could not load Cash & Sales</p><p class="mt-2 text-sm text-ink-secondary">${esc(e.message)}</p></div>`;
+      if (myReq !== S.reqId) return;
+      root.innerHTML = `<div class="m-auto max-w-md rounded-2xl border border-border bg-surface p-8 text-center"><p class="font-bold text-danger">Could not load Cash & Sales</p><p class="mt-2 text-sm text-ink-secondary">${esc(e.message)}</p><button type="button" data-retry class="${btnPrimary} mt-4">Try again</button></div>`;
+      root.querySelector('[data-retry]')?.addEventListener('click', () => { S.preset = 'today'; S.range = rangeForPreset('today', S.todayKey); load(); });
       return;
     }
     draw();
@@ -88,14 +99,15 @@ export function renderBusinessCash({ onNavigate } = {}) {
           </div>
           <button type="button" data-act="import" class="${btnSecondary}"><span class="h-4 w-4">${iconMarkup('download')}</span> Import from Excel</button>
           <button type="button" data-act="export" class="${btnPrimary}"><span class="h-4 w-4">${iconMarkup('download')}</span> Save to Excel</button>
-          ${renderViewToggle({ mode: S.viewMode, onChange: (m) => { S.viewMode = m; draw(); } }).html}
+          ${renderViewToggle({ mode: S.viewMode }).html}
         </div>
         ${headerFilters()}
       </header>
       <div data-scroll class="min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto grid w-full max-w-[1400px] grid-cols-1 gap-5 p-6 lg:grid-cols-12">
-          <aside class="flex flex-col gap-5 lg:col-span-4">${cashBoxCard()}${pettyCard()}</aside>
-          <main class="flex flex-col gap-5 lg:col-span-8">${heroCard()}${itemsCard()}${graphCard()}</main>
+        <div class="mx-auto flex w-full max-w-[1400px] flex-col gap-5 p-6">
+          ${heroCard()}
+          ${itemsCard()}
+          ${graphCard()}
         </div>
       </div>`;
     root.querySelector('[data-scroll]').scrollTop = keepScroll;
@@ -107,45 +119,38 @@ export function renderBusinessCash({ onNavigate } = {}) {
     return `<div class="mt-3 flex flex-wrap items-center gap-2">
       ${PRESETS.map((p) => `<button type="button" data-preset="${p.id}" class="${chip(S.preset === p.id, '!py-2')}">${p.label}</button>`).join('')}
       ${S.preset === 'custom' ? `
-        <input data-from type="date" value="${S.range.from}" class="${inputCls} !w-44 !py-2" />
+        <input data-from type="date" value="${S.range.from}" max="${S.todayKey}" class="${inputCls} !w-44 !py-2" />
         <span class="text-sm text-ink-muted">to</span>
-        <input data-to type="date" value="${S.range.to}" class="${inputCls} !w-44 !py-2" />` : ''}
+        <input data-to type="date" value="${S.range.to}" max="${S.todayKey}" class="${inputCls} !w-44 !py-2" />` : ''}
     </div>`;
   }
 
+  /** Total Sales + the Cash Box (where the Petty Cash card was). Items and graph follow below. */
   function heroCard() {
     const s = S.data.sales;
     return `
-      <div class="grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-3">
         ${renderStatCard({
           label: 'Total Sales',
           value: s.total,
-          icon: 'wallet',
-          sub: `${s.orders.toLocaleString('en-PK')} orders · ${s.itemsSold.toLocaleString('en-PK')} items sold`,
+          icon: 'banknote',
+          sub: `${s.orders.toLocaleString('en-PK')} orders · ${s.itemsSold.toLocaleString('en-PK')} items · ${money(s.cash)} cash · ${money(s.other)} bank/wallet`,
           tone: 'accent',
           money: true,
           clickable: true,
           act: 'sales',
         })}
-        ${renderStatCard({
-          label: 'Orders',
-          value: s.orders,
-          icon: 'receipt',
-          sub: `${money(s.cash)} cash · ${money(s.other)} bank/wallet`,
-          tone: 'warning',
-          clickable: true,
-          act: 'sales',
-        })}
-        ${renderStatCard({
-          label: 'Cash Received',
-          value: s.cash,
-          icon: 'chart',
-          sub: 'Tap to see every order, cash received and change returned',
-          tone: 'success',
-          clickable: true,
-          act: 'sales',
-        })}
+        <div class="lg:col-span-2">${cashBoxCard()}</div>
       </div>`;
+  }
+
+  /** Petty cash can only be changed for ONE day, or for a period that includes today (entries are added "now"). */
+  function pettyTarget() {
+    const one = S.range.from === S.range.to;
+    const includesToday = S.range.to === S.todayKey;
+    if (one && S.range.from !== S.todayKey) return { ok: true, date: S.range.from, label: `Entries will be added to ${fmtDate(S.range.from)}.` };
+    if (includesToday) return { ok: true, date: undefined, label: '' };
+    return { ok: false, date: undefined, label: 'Pick one day, or a period that ends today, to add petty cash entries.' };
   }
 
   function cashBoxCard() {
@@ -157,32 +162,46 @@ export function renderBusinessCash({ onNavigate } = {}) {
     const tone = !counted ? 'text-ink-muted' : matched ? 'text-success' : diff > 0 ? 'text-warning' : 'text-danger';
     const box = !counted ? 'border-border bg-surface-raised' : matched ? 'border-success/40 bg-success-soft' : diff > 0 ? 'border-warning/50 bg-warning-soft' : 'border-danger/40 bg-danger-soft';
     const sub = !counted ? (one ? 'Count the cash to check' : 'Pick one day to count') : matched ? 'Cash matches' : diff > 0 ? 'Extra cash in the box' : 'Cash is missing';
-
-    const row = (label, value, valueTone = 'text-ink') => `<div class="flex items-center justify-between py-1.5 text-sm"><span class="text-ink-secondary">${label}</span><span class="font-bold tabular-nums ${valueTone}">${value}</span></div>`;
     const status = (ok, text) => `<span class="whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold ${ok ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}">${text}</span>`;
+    const line = (label, value, valueTone = 'text-ink') => `<div class="flex items-center justify-between py-1 text-sm"><span class="text-ink-secondary">${label}</span><span class="font-bold tabular-nums ${valueTone}">${value}</span></div>`;
+    const btn = '!px-3 !py-1.5 !text-xs';
 
-    const openingRow = `<div class="rounded-xl border border-border bg-surface-raised p-3">
-      <div class="flex items-center justify-between gap-2"><span class="text-sm font-bold text-ink">Opening</span>${one ? status(c.openingSet, c.openingSet ? 'Confirmed' : c.suggestedEstimated ? 'Estimate' : 'Not set') : ''}</div>
+    // Yesterday's result: the "previous difference" the owner should see before today's count.
+    const pv = c.previous;
+    let prevBanner = '';
+    if (pv) {
+      const pd = pv.difference;
+      const pTone = pv.counted == null ? 'border-warning/50 bg-warning-soft text-ink' : Math.abs(pd) < 0.5 ? 'border-success/40 bg-success-soft text-ink' : 'border-danger/40 bg-danger-soft text-ink';
+      const pText = pv.counted == null ? 'was not counted' : Math.abs(pd) < 0.5 ? 'matched' : pd > 0 ? `was over by ${money(pd)}` : `was short by ${money(-pd)}`;
+      prevBanner = `<button type="button" data-act="history-days" class="mb-3 flex w-full items-center justify-between gap-2 rounded-xl border ${pTone} px-3 py-2 text-left text-xs font-semibold"><span>Previous day (${esc(fmtDate(pv.date, { withDay: false }))}) ${pText}</span><span class="font-bold text-accent">View</span></button>`;
+    }
+
+    const gap = one && c.openingSet && c.openingGap != null && Math.abs(c.openingGap) >= 0.5
+      ? `<p class="mb-3 rounded-xl border border-warning/50 bg-warning-soft px-3 py-2 text-xs font-semibold text-ink">Opening is ${money(Math.abs(c.openingGap))} ${c.openingGap > 0 ? 'more' : 'less'} than ${c.openingGapEstimated ? 'the estimate' : 'the last counted cash'} (${money(c.expectedOpening)}).</p>` : '';
+
+    const openingBlock = `<div class="rounded-xl border border-border bg-surface-raised p-3">
+      <div class="flex items-center justify-between gap-2"><span class="text-sm font-bold text-ink">${one ? 'Opening' : 'Opening (first day)'}</span>${one ? status(c.openingSet, c.openingSet ? 'Confirmed' : c.suggestedEstimated ? 'Estimate' : 'Not set') : ''}</div>
       <p class="mt-1 font-display text-xl font-extrabold tabular-nums text-ink">${money(c.opening)}</p>
       ${one && !c.openingSet ? `<p class="text-xs text-ink-secondary">${c.suggestedOpening != null ? (c.suggestedEstimated ? 'Estimated: an earlier day was not counted.' : "Yesterday's closing.") : 'Enter the cash in the box.'}</p>
         <div class="mt-2 flex flex-wrap gap-2">
-          ${c.suggestedOpening != null ? `<button type="button" data-act="opening-confirm" class="${btnPrimary} !px-3 !py-2 !text-xs">Confirm</button>` : ''}
-          <button type="button" data-act="opening-edit" class="${btnSecondary} !px-3 !py-2 !text-xs">${c.suggestedOpening != null ? 'Change' : 'Enter amount'}</button>
-          ${c.suggestedEstimated ? `<button type="button" data-act="history-days" class="${btnSecondary} !px-3 !py-2 !text-xs">Count earlier day</button>` : ''}</div>`
-        : one ? '<button type="button" data-act="opening-edit" class="mt-1 text-xs font-bold text-accent hover:underline">Change</button>' : ''}
+          ${c.suggestedOpening != null ? `<button type="button" data-act="opening-confirm" class="${btnPrimary} ${btn}">Confirm</button>` : ''}
+          <button type="button" data-act="opening-edit" class="${btnSecondary} ${btn}">${c.suggestedOpening != null ? 'Change' : 'Enter amount'}</button>
+          ${c.suggestedEstimated ? `<button type="button" data-act="history-days" class="${btnSecondary} ${btn}">Count earlier day</button>` : ''}</div>`
+        : one && !counted ? `<button type="button" data-act="opening-edit" class="mt-1 text-xs font-bold text-accent hover:underline">Change</button>` : ''}
     </div>`;
 
-    const closingRow = `<div class="rounded-xl border border-border bg-surface-raised p-3">
-      <div class="flex items-center justify-between gap-2"><span class="text-sm font-bold text-ink">Closing</span>${one ? status(counted, counted ? 'Counted' : 'Not counted') : ''}</div>
+    const countBlock = `<div class="rounded-xl border border-border bg-surface-raised p-3">
+      <div class="flex items-center justify-between gap-2"><span class="text-sm font-bold text-ink">${one ? 'Closing (counted)' : 'Closing (last day)'}</span>${one ? status(counted, counted ? 'Counted' : 'Not counted') : ''}</div>
       <p class="mt-1 font-display text-xl font-extrabold tabular-nums ${counted ? 'text-ink' : 'text-ink-muted'}">${counted ? money(c.counted) : '-'}</p>
       ${one ? `<div class="mt-2 flex flex-wrap gap-2">
-        <button type="button" data-act="close-day" class="${counted ? btnSecondary : btnPrimary} !px-3 !py-2 !text-xs">${counted ? (c.changedAfterCount ? 'Count again' : 'Edit count') : 'Count cash'}</button>
-        ${counted ? `<button type="button" data-act="reopen-day" class="${btnSecondary} !px-3 !py-2 !text-xs">Re-open</button>` : ''}</div>` : ''}
+        <button type="button" data-act="close-day" class="${counted ? btnSecondary : btnPrimary} ${btn}">${counted ? (c.changedAfterCount ? 'Count again' : 'Edit count') : 'Count cash'}</button>
+        ${counted ? `<button type="button" data-act="reopen-day" class="${btnSecondary} ${btn}">Re-open</button>` : ''}</div>` : ''}
     </div>`;
 
     let help = '';
     if (!one) {
-      help = `<button type="button" data-act="history-days" class="${btnSecondary} mt-3 w-full">Daily cash history</button>`;
+      help = `${c.unclosedDays ? `<p class="mt-3 rounded-xl border border-warning/50 bg-warning-soft px-3 py-2 text-xs font-semibold text-ink">${c.unclosedDays} day${c.unclosedDays > 1 ? 's' : ''} in this period ${c.unclosedDays > 1 ? 'were' : 'was'} not counted.</p>` : ''}
+        <button type="button" data-act="history-days" class="${btnSecondary} mt-3 w-full">Daily cash history</button>`;
     } else if (counted && !matched) {
       help = `<div class="mt-3 flex flex-wrap gap-2">
         ${diff > 0 ? `<button type="button" data-act="missing-order" class="${btnPrimary} flex-1">Add missing order</button>` : `<button type="button" data-act="forgotten-expense" class="${btnPrimary} flex-1">Add forgotten expense</button>`}</div>
@@ -192,42 +211,28 @@ export function renderBusinessCash({ onNavigate } = {}) {
 
     return `<section class="${card}">
       <header class="mb-3 flex items-center justify-between gap-2"><h2 class="${h2}">Cash Box</h2></header>
-      <div class="grid grid-cols-2 gap-3">${openingRow}${closingRow}</div>
+      ${prevBanner}${gap}
+      <div class="grid grid-cols-1 gap-5 xl:grid-cols-2">
+      <div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">${openingBlock}${countBlock}</div>
       <div class="mt-3 border-t border-border pt-2">
-        ${row('+ Cash sales', money(c.cashSales), 'text-success')}
-        ${c.toPetty ? row('- Moved to petty cash', money(c.toPetty), 'text-danger') : ''}
-        ${c.fromPetty ? row('+ Returned from petty cash', money(c.fromPetty), 'text-success') : ''}
-        ${c.directSpend ? row('- Paid from box', money(c.directSpend), 'text-danger') : ''}
+        ${line('+ Cash sales', money(c.cashSales), 'text-success')}
+        ${c.toPetty ? line('- Moved to petty cash', money(c.toPetty), 'text-danger') : ''}
+        ${c.fromPetty ? line('+ Returned from petty cash', money(c.fromPetty), 'text-success') : ''}
+        ${c.directSpend ? line('- Paid from box', money(c.directSpend), 'text-danger') : ''}
+        ${c.carriedAdjust ? line('± Earlier differences carried', signedMoney(c.carriedAdjust), c.carriedAdjust > 0 ? 'text-warning' : 'text-danger') : ''}
       </div>
-      <div class="mt-2 rounded-2xl border ${box} px-4 py-3">
-        <p class="text-xs font-bold uppercase tracking-wide text-ink-muted">Difference</p>
+      </div>
+      <div>
+      <div class="rounded-2xl border ${box} px-4 py-3">
+        <p class="text-xs font-bold uppercase tracking-wide text-ink-muted">Difference${one ? '' : ' (all counted days)'}</p>
         <p class="font-display text-3xl font-extrabold tabular-nums ${tone}">${matched ? money(0) : signedMoney(diff)}</p>
         <p class="text-xs font-semibold ${tone}">${sub}</p>
-        ${counted && !matched ? `<p class="mt-1 text-xs text-ink-secondary">Counted ${money(c.counted)} · System expects ${money(c.expected)}</p>` : ''}
+        ${counted && !matched && one ? `<p class="mt-1 text-xs text-ink-secondary">Counted ${money(c.counted)} · System expects ${money(c.expected)}</p>` : ''}
       </div>
       ${help}
-    </section>`;
-  }
-
-  function pettyCard() {
-    const p = S.data.petty;
-    const low = p.balanceNow < 500;
-    return `<section class="${card}">
-      <header class="mb-3"><h2 class="${h2}">Petty Cash</h2></header>
-      <div class="rounded-xl border ${low ? 'border-warning/60 bg-warning-soft' : 'border-accent/60 bg-surface-raised'} px-4 py-3">
-        <p class="text-xs font-bold uppercase text-ink-muted">In petty cash now</p>
-        <p class="font-display text-2xl font-extrabold tabular-nums ${low ? 'text-warning' : 'text-accent'}">${money(p.balanceNow)}</p>
-        ${low ? '<p class="text-xs font-semibold text-warning">Running low. Top it up from the cash box.</p>' : ''}
       </div>
-      <div class="mt-3 grid grid-cols-2 gap-2">
-        <div class="rounded-xl border border-border bg-surface-raised p-3"><p class="text-[11px] font-bold uppercase text-ink-muted">Top-ups</p><p class="text-sm font-extrabold text-info">${money(p.topups)}</p></div>
-        <div class="rounded-xl border border-border bg-surface-raised p-3"><p class="text-[11px] font-bold uppercase text-ink-muted">Spent</p><p class="text-sm font-extrabold text-danger">${money(p.spent)}</p>${p.topCategories.length ? `<p class="truncate text-[11px] text-ink-secondary">${esc(p.topCategories.join(', '))}</p>` : ''}</div>
       </div>
-      <div class="mt-3 grid grid-cols-2 gap-2">
-        <button type="button" data-act="petty-topup" class="${btnSecondary}"><span class="h-4 w-4 text-info">${iconMarkup('plus')}</span> Top Up</button>
-        <button type="button" data-act="petty-spend" class="${btnPrimary}">- Spend</button>
-      </div>
-      <button type="button" data-act="history-petty" class="${btnSecondary} mt-2 w-full"><span class="h-4 w-4">${iconMarkup('history')}</span> View History</button>
     </section>`;
   }
 
@@ -235,7 +240,8 @@ export function renderBusinessCash({ onNavigate } = {}) {
   function itemsCard() {
     const noMenu = !menuCategories().length;
     const list = visibleItems();
-    const rows = list.slice(0, ROWS_ON_PAGE);
+    const boxMode = S.viewMode === 'box';
+    const rows = list.slice(0, boxMode ? ROWS_ON_PAGE + 1 : ROWS_ON_PAGE);
     const hiddenCount = scopeItems().filter((i) => S.hidden.has(i.key)).length;
     const head = `<header class="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 class="${h2}">Items</h2>
@@ -254,7 +260,19 @@ export function renderBusinessCash({ onNavigate } = {}) {
         <button type="button" data-cat-filter="" class="${chip(!S.cat, '!py-1.5')}">All</button>
         ${S.picks.map((n) => `<button type="button" data-cat-filter="${esc(n)}" class="${chip(S.cat === n, '!py-1.5')}">${esc(n)}</button>`).join('')}
       </div>
-      ${rows.length ? `
+      ${rows.length ? `${boxMode ? `
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        ${rows.map((i) => `
+          <div class="relative rounded-2xl border border-border bg-surface-raised p-4">
+            <div class="pr-8"><p class="truncate text-sm font-bold text-ink">${esc(i.name)}</p><p class="truncate text-xs text-ink-secondary">${esc(i.category)}</p></div>
+            <div class="mt-3 flex items-end justify-between">
+              <div><p class="text-[11px] font-bold uppercase text-ink-muted">Sold</p><p class="text-lg font-extrabold tabular-nums text-ink">${i.qty.toLocaleString('en-PK')}</p></div>
+              <p class="text-lg font-extrabold tabular-nums ${i.sales ? 'text-accent' : 'text-ink-muted'}">${money(i.sales)}</p>
+            </div>
+            <div class="absolute right-2 top-2"><button type="button" data-row-menu="${esc(i.key)}" aria-label="Options for ${esc(i.name)}" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-accent/15"><span class="h-5 w-5">${iconMarkup('moreVertical')}</span></button>
+            ${S.menuRow === i.key ? `<div class="absolute right-0 top-8 z-30 w-40 overflow-hidden rounded-xl border border-accent bg-surface-raised shadow-modal"><button type="button" data-hide="${esc(i.key)}" class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-bold text-ink hover:bg-accent/10">Hide item</button></div>` : ''}</div>
+          </div>`).join('')}
+      </div>` : `
       <div class="overflow-visible rounded-2xl border border-border">
         <div class="grid grid-cols-[1fr_5rem_8rem_2.5rem] gap-2 border-b border-border bg-surface-raised px-4 py-2 text-xs font-bold uppercase text-ink-muted"><span>Item</span><span class="text-right">Sold</span><span class="text-right">Amount</span><span></span></div>
         ${rows.map((i) => `
@@ -265,7 +283,7 @@ export function renderBusinessCash({ onNavigate } = {}) {
             <button type="button" data-row-menu="${esc(i.key)}" aria-label="Options for ${esc(i.name)}" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-accent/15"><span class="h-5 w-5">${iconMarkup('moreVertical')}</span></button>
             ${S.menuRow === i.key ? `<div class="absolute right-3 top-10 z-30 w-40 overflow-hidden rounded-xl border border-accent bg-surface-raised shadow-modal"><button type="button" data-hide="${esc(i.key)}" class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm font-bold text-ink hover:bg-accent/10">Hide item</button></div>` : ''}
           </div>`).join('')}
-      </div>
+      </div>`}
       <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
         <p class="text-xs text-ink-secondary">Showing ${rows.length} of ${list.length}${hiddenCount ? ` · ${hiddenCount} hidden` : ''}</p>
         <button type="button" data-act="view-all" class="${btnSecondary} !py-2">View All</button>
@@ -309,6 +327,22 @@ export function renderBusinessCash({ onNavigate } = {}) {
   }
   const rangeNow = () => ({ from: S.range.from, to: S.range.to });
 
+  /** Custom dates: never in the future, never reversed, never more than a year. */
+  function applyCustom(from, to) {
+    let f = from || S.range.from;
+    let t = to || S.range.to;
+    if (f > S.todayKey) f = S.todayKey;
+    if (t > S.todayKey) t = S.todayKey;
+    if (t < f) [f, t] = [t, f];
+    if ((new Date(`${t}T00:00:00`) - new Date(`${f}T00:00:00`)) / 86400000 > 366) {
+      toaster.error('Please choose a period of one year or less.');
+      return draw();
+    }
+    S.custom = { from: f, to: t };
+    S.range = rangeForPreset('custom', S.todayKey, S.custom);
+    return load();
+  }
+
   function refreshAll() {
     load();
     window.dispatchEvent(new Event('pos:data-changed')); // bell + top row re-check
@@ -316,8 +350,9 @@ export function renderBusinessCash({ onNavigate } = {}) {
 
   function wire() {
     root.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => setPreset(b.dataset.preset)));
-    root.querySelector('[data-from]')?.addEventListener('change', (e) => { S.custom = { from: e.target.value, to: S.range.to }; S.range = rangeForPreset('custom', S.todayKey, S.custom); load(); });
-    root.querySelector('[data-to]')?.addEventListener('change', (e) => { S.custom = { from: S.range.from, to: e.target.value }; S.range = rangeForPreset('custom', S.todayKey, S.custom); load(); });
+    root.querySelector('[data-from]')?.addEventListener('change', (e) => applyCustom(e.target.value, S.range.to));
+    root.querySelector('[data-to]')?.addEventListener('change', (e) => applyCustom(S.range.from, e.target.value));
+    wireViewToggle(root, { mode: S.viewMode, onChange: (m) => { S.viewMode = m; draw(); } });
     root.querySelectorAll('[data-cat-filter]').forEach((b) => b.addEventListener('click', () => { S.cat = b.dataset.catFilter; load(); }));
     root.querySelectorAll('[data-row-menu]').forEach((b) => b.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -355,21 +390,38 @@ export function renderBusinessCash({ onNavigate } = {}) {
           onHide: (key, hide) => { hide ? S.hidden.add(key) : S.hidden.delete(key); saveHidden(); },
           onClose: () => draw(),
         });
-      case 'petty-topup': return openPettyDialog({ mode: 'topup', balance: S.data.petty.balanceNow, boxCash: c.expected, onSaved: refreshAll });
+      case 'petty-topup':
       case 'petty-spend':
-      case 'forgotten-expense': return openPettyDialog({ mode: 'spend', balance: S.data.petty.balanceNow, boxCash: c.expected, onSaved: refreshAll });
+      case 'forgotten-expense': {
+        const t = pettyTarget();
+        if (!t.ok) return toaster.error(t.label);
+        return openPettyDialog({
+          mode: name === 'petty-topup' ? 'topup' : 'spend',
+          balance: t.date ? S.data.petty.balance : S.data.petty.balanceNow,
+          boxCash: c.expected,
+          date: t.date,
+          onSaved: refreshAll,
+        });
+      }
       case 'history-petty': return openHistory('petty');
       case 'history-days': return openHistory('days');
       case 'opening-confirm':
-        await posApi.business.setOpening({ date: S.range.from, amount: c.suggestedOpening });
-        toaster.success('Opening cash confirmed.');
+        try {
+          await posApi.business.setOpening({ date: S.range.from, amount: c.suggestedOpening });
+          toaster.success('Opening cash confirmed.');
+        } catch (e) { toaster.error(e.message); }
         return refreshAll();
       case 'opening-edit':
-        return openOpeningDialog({ date: S.range.from, current: c.openingSet ? c.opening : null, suggested: c.suggestedOpening, estimated: c.suggestedEstimated, onSaved: refreshAll });
-      case 'close-day': return openCloseDayDialog({ day: currentDay(), onSaved: refreshAll });
+        return openOpeningDialog({ date: S.range.from, current: c.openingSet ? c.opening : null, suggested: c.expectedOpening ?? c.suggestedOpening, estimated: c.suggestedEstimated || c.openingGapEstimated, onSaved: refreshAll });
+      case 'close-day':
+        if (!c.isSingleDay) return toaster.error('Pick one day to count the cash.');
+        return openCloseDayDialog({ day: currentDay(), onSaved: refreshAll });
       case 'reopen-day':
-        await posApi.business.reopenDay({ date: S.range.from });
-        toaster.success('Day re-opened. You can count again.');
+        if (!c.isSingleDay) return toaster.error('Pick one day first.');
+        try {
+          await posApi.business.reopenDay({ date: S.range.from });
+          toaster.success('Day re-opened. You can count again.');
+        } catch (e) { toaster.error(e.message); }
         return refreshAll();
       case 'missing-order':
         return openMissingOrderDialog({ date: S.range.from, isCurrentDay: S.range.from === S.todayKey, dayStartHHMM: S.dayStart, suggestedAmount: c.difference, onSaved: refreshAll });
@@ -442,7 +494,7 @@ export function renderBusinessCash({ onNavigate } = {}) {
     if (intent === 'days') return openHistory('days');
     if (intent === 'opening') return act('opening-edit');
     if (intent === 'close') return act('close-day');
-    if (intent === 'petty-topup') return act('petty-topup');
+    if (intent === 'petty-topup') return onNavigate?.('accounts');
     return undefined;
   }
   const onIntent = () => { if (root.isConnected) runIntent(takeIntent('business')); };

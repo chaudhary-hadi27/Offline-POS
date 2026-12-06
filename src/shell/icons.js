@@ -142,6 +142,10 @@ export const icons = {
     <rect x="3" y="5.5" width="18" height="13" rx="2" />
     <path d="M3 10h18M7 15h4" />
   `),
+  banknote: base(`<rect x="2.5" y="6" width="19" height="12" rx="2.2" /><circle cx="12" cy="12" r="2.8" /><path d="M6 9.6v.01M18 14.4v.01" />`),
+  bank: base(`<path d="M3 9.5L12 4l9 5.5" /><path d="M3.5 9.5h17" /><path d="M5.5 10.5v6.5M9.8 10.5v6.5M14.2 10.5v6.5M18.5 10.5v6.5" /><path d="M3.5 20h17M4.5 17.5h15" />`),
+  viewGrid: base(`<rect x="4" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" /><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" /><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />`),
+  viewList: base(`<path d="M9 6.5h11M9 12h11M9 17.5h11" /><circle cx="4.8" cy="6.5" r="1" /><circle cx="4.8" cy="12" r="1" /><circle cx="4.8" cy="17.5" r="1" />`),
   download: base(`
     <path d="M12 4v11m0 0l-4-4m4 4l4-4" />
     <path d="M4 18v1a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-1" />

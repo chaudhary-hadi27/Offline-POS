@@ -56,7 +56,7 @@ for (const start of ['00:00', '03:00', '15:00']) {
 scenario('forgot to close yesterday: it is flagged, today suggests an ESTIMATE, counting fixes everything', () => {
   reset(); setStart('03:00');
   const T = today(), Y = shift(T, -1);
-  biz.setOpening({ date: Y, amount: 5000 });
+  biz.setOpening({ date: Y, amount: 5000, confirmGap: true });
   sale(Y, '12:00', 1500);
   biz.addPetty({ kind: 'topup', amount: 1000, date: Y, time: '12:30' });
   biz.addPetty({ kind: 'till_spend', amount: 300, category: 'Gas Cylinder', date: Y, time: '13:00' });
@@ -82,7 +82,7 @@ scenario('several forgotten days: opening is rolled forward and marked as an est
   reset(); setStart('03:00');
   const T = today();
   const D4 = shift(T, -4), D3 = shift(T, -3), D2 = shift(T, -2);
-  biz.setOpening({ date: D4, amount: 3000 });
+  biz.setOpening({ date: D4, amount: 3000, confirmGap: true });
   biz.closeDay({ date: D4, counted: 3000 });
   sale(D3, '13:00', 2000);                       // not counted
   sale(D2, '13:00', 1000);                       // not counted
@@ -93,14 +93,14 @@ scenario('several forgotten days: opening is rolled forward and marked as an est
   assert.strictEqual(day.suggestedFrom, D4);
   assert.deepStrictEqual(biz.getOverview({ from: T, to: T }).cashBox.pendingDays, [D3, D2]);
   // An opening the owner typed on a later day is trusted over the estimate.
-  biz.setOpening({ date: D2, amount: 6000 });
+  biz.setOpening({ date: D2, amount: 6000, confirmGap: true });
   assert.strictEqual(biz._internals.computeDay(T, startMinOf('03:00')).suggestedOpening, 6000 + 1000 - 200);
 });
 
 scenario('shop closed on a day (no orders, no petty): never nagged, carry-forward just continues', () => {
   reset(); setStart('03:00');
   const T = today(), D3 = shift(T, -3);
-  biz.setOpening({ date: D3, amount: 2500 });
+  biz.setOpening({ date: D3, amount: 2500, confirmGap: true });
   biz.closeDay({ date: D3, counted: 2500 });
   // D2 and D1 have nothing at all.
   assert.deepStrictEqual(biz.getOverview({ from: T, to: T }).cashBox.pendingDays, []);
@@ -112,7 +112,7 @@ scenario('shop closed on a day (no orders, no petty): never nagged, carry-forwar
 scenario('counted, then something changes (new order / cancelled expense): owner is told', () => {
   reset(); setStart('03:00');
   const T = today(), sm = startMinOf('03:00');
-  biz.setOpening({ date: T, amount: 1000 });
+  biz.setOpening({ date: T, amount: 1000, confirmGap: true });
   sale(T, '03:05', 500);
   biz.addPetty({ kind: 'topup', amount: 400, category: 'From Cash Box' });
   let d = biz.closeDay({ date: T, counted: 1100 });
@@ -138,7 +138,7 @@ scenario('counted, then something changes (new order / cancelled expense): owner
 scenario('difference rules: under Rs 0.50 is matched, over needs a reason; reopen clears the count', () => {
   reset(); setStart('00:00');
   const T = today();
-  biz.setOpening({ date: T, amount: 1000 });
+  biz.setOpening({ date: T, amount: 1000, confirmGap: true });
   assert.doesNotThrow(() => biz.closeDay({ date: T, counted: 1000.4 }));
   assert.throws(() => biz.closeDay({ date: T, counted: 1000.6 }), /reason/);
   assert.throws(() => biz.closeDay({ date: T, counted: -5 }), /negative/);
@@ -146,10 +146,42 @@ scenario('difference rules: under Rs 0.50 is matched, over needs a reason; reope
   const re = biz.reopenDay({ date: T });
   assert.strictEqual(re.counted, null);
   assert.strictEqual(re.changedAfterCount, false);
-  // opening edited after a close moves the difference (it is recomputed live)
+  // opening cannot be edited silently after a count - re-open first, then it moves the difference
   biz.closeDay({ date: T, counted: 1000 });
-  biz.setOpening({ date: T, amount: 1200 });
+  assert.throws(() => biz.setOpening({ date: T, amount: 1200, confirmGap: true }), /already counted/);
+  biz.reopenDay({ date: T });
+  biz.setOpening({ date: T, amount: 1200, confirmGap: true });
+  biz.closeDay({ date: T, counted: 1000, reason: 'Counting mistake' });
   assert.strictEqual(biz._internals.computeDay(T, 0).difference, -200);
+  biz.reopenDay({ date: T });
+  assert.throws(() => biz.reopenDay({ date: T }), /nothing to re-open/);
+});
+
+scenario('validation: opening gap needs confirmation, no future days, no count without opening', () => {
+  reset(); setStart('00:00');
+  const T = today();
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  const TM = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  assert.throws(() => biz.closeDay({ date: T, counted: 500 }), /opening cash/, 'cannot count before an opening exists');
+  assert.throws(() => biz.setOpening({ date: TM, amount: 500 }), /not started/);
+  assert.throws(() => biz.closeDay({ date: TM, counted: 500 }), /not started/);
+  assert.throws(() => biz.getOverview({ from: TM, to: TM }), /future/);
+  assert.throws(() => biz.addPetty({ kind: 'topup', amount: 10, date: TM }), /not started/);
+  assert.throws(() => biz.setOpening({ date: T, amount: -1 }), /negative/);
+  biz.setOpening({ date: T, amount: 1000 });
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const Y = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+  biz.setOpening({ date: Y, amount: 700 });
+  biz.closeDay({ date: Y, counted: 700 });
+  assert.throws(() => biz.setOpening({ date: T, amount: 900 }), /confirm/, 'differs from yesterday closing');
+  const ok = biz.setOpening({ date: T, amount: 900, confirmGap: true });
+  assert.strictEqual(ok.openingGap, 200);
+  const ov = biz.getOverview({ from: T, to: T }).cashBox;
+  assert.strictEqual(ov.previous.date, Y);
+  assert.strictEqual(ov.openingGap, 200);
+  // petty: back-dated spend is checked against that day's balance
+  biz.addPetty({ kind: 'topup', amount: 300 });
+  assert.throws(() => biz.addPetty({ kind: 'spend', amount: 400, category: 'Cleaning' }), /only has/);
 });
 
 // ---------------------------------------------------------------- petty cash
@@ -157,7 +189,7 @@ scenario('petty cash: every guard rail', () => {
   reset(); setStart('00:00');
   const T = today();
   assert.throws(() => biz.addPetty({ kind: 'topup', amount: 100 }), /opening cash first/, 'no opening ever -> must confirm first');
-  biz.setOpening({ date: T, amount: 1000 });
+  biz.setOpening({ date: T, amount: 1000, confirmGap: true });
   assert.throws(() => biz.addPetty({ kind: 'topup', amount: 1500 }), /cash box should only have/);
   assert.throws(() => biz.addPetty({ kind: 'till_spend', amount: 1500, category: 'Bills' }), /cash box should only have/);
   assert.throws(() => biz.addPetty({ kind: 'spend', amount: 100, category: 'Tea & Snacks' }), /only has/);
@@ -186,7 +218,7 @@ scenario('petty cash: every guard rail', () => {
 scenario('cancelling an expense on a day that was already counted tells the screen to recount', () => {
   reset(); setStart('00:00');
   const T = today();
-  biz.setOpening({ date: T, amount: 2000 });
+  biz.setOpening({ date: T, amount: 2000, confirmGap: true });
   const e = biz.addPetty({ kind: 'till_spend', amount: 300, category: 'Repair' });
   biz.closeDay({ date: T, counted: 1700 });
   const res = biz.voidPetty({ id: e.id, reason: 'Wrong amount' });
@@ -200,7 +232,7 @@ scenario('legacy opening balance never counts as spending or income', () => {
   reset(); setStart('00:00');
   db.prepare(`INSERT INTO petty_entries (kind, amount, category, business_date) VALUES ('opening', 900, 'Opening Balance', date('now'))`).run();
   const T = today();
-  biz.setOpening({ date: T, amount: 500 });
+  biz.setOpening({ date: T, amount: 500, confirmGap: true });
   const ov = biz.getOverview({ from: T, to: T });
   assert.strictEqual(ov.petty.balanceNow, 900);
   assert.strictEqual(ov.petty.spent, 0);
@@ -211,7 +243,7 @@ scenario('legacy opening balance never counts as spending or income', () => {
 scenario('owner changes "Day starts at" later: petty cash and sales both follow the NEW setting', () => {
   reset(); setStart('00:00');
   const T = today();
-  biz.setOpening({ date: T, amount: 5000 });
+  biz.setOpening({ date: T, amount: 5000, confirmGap: true });
   biz.addPetty({ kind: 'topup', amount: 100 });
   setStart('15:00');
   const nowKey = businessKeyOf(new Date(), 900);
@@ -223,8 +255,8 @@ scenario('owner changes "Day starts at" later: petty cash and sales both follow 
 scenario('multi-day period: opening = first day, difference = sum of counted days, uncounted days are reported', () => {
   reset(); setStart('00:00');
   const T = today(), D2 = shift(T, -2), D1 = shift(T, -1);
-  biz.setOpening({ date: D2, amount: 1000 }); sale(D2, '12:00', 500); biz.closeDay({ date: D2, counted: 1450, reason: 'Wrong change' }); // -50
-  biz.setOpening({ date: D1, amount: 1450 }); sale(D1, '12:00', 100);                                                              // uncounted
+  biz.setOpening({ date: D2, amount: 1000, confirmGap: true }); sale(D2, '12:00', 500); biz.closeDay({ date: D2, counted: 1450, reason: 'Wrong change' }); // -50
+  biz.setOpening({ date: D1, amount: 1450, confirmGap: true }); sale(D1, '12:00', 100);                                                              // uncounted
   const ov = biz.getOverview({ from: D2, to: T });
   assert.strictEqual(ov.cashBox.isSingleDay, false);
   assert.strictEqual(ov.cashBox.opening, 1000);
@@ -257,7 +289,7 @@ scenario('customer hands over notes: change returned stays out of the box, chang
   const items = require('./repositories/items');
   const it = items.createItem({ sku: 'N1', name: 'Pizza', category: 'Pizza', price: 1200 });
   const T = today();
-  biz.setOpening({ date: T, amount: 1000 });
+  biz.setOpening({ date: T, amount: 1000, confirmGap: true });
   const line = [{ itemId: it.id, name: 'Pizza', quantity: 1, unitPrice: 1200 }];
   // A) 1 x 5000 given, 3800 returned as 3 x 1000 + 1 x 500 + 3 x 100
   orders.createOrder({ orderType: 'Takeaway', taxRate: 0, lines: line, cashReceived: 5000, changeReturned: 3800, receivedNotes: { 5000: 1 }, returnedNotes: { 1000: 3, 500: 1, 100: 3 } });
@@ -292,7 +324,7 @@ scenario('bank / wallet sales never enter the cash box, even with a cash amount 
   const it = items.createItem({ sku: 'W1', name: 'Burger', category: 'Burgers', price: 500 });
   const wallet = db.prepare(`INSERT INTO accounts (name, type) VALUES ('JazzCash','wallet')`).run().lastInsertRowid;
   const T = today();
-  biz.setOpening({ date: T, amount: 0 });
+  biz.setOpening({ date: T, amount: 0, confirmGap: true });
   orders.createOrder({ orderType: 'Takeaway', taxRate: 0, paymentAccountId: wallet, lines: [{ itemId: it.id, name: 'Burger', quantity: 2, unitPrice: 500 }] });
   const ov = biz.getOverview({ from: T, to: T });
   assert.strictEqual(ov.cashBox.expected, 0);

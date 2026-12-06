@@ -1168,7 +1168,7 @@ function createMock() {
       let nextAcct = 3;
       return {
         async list() { return list.filter((a) => a.is_active).map((a) => ({ ...a })); },
-        async summary() { return { accounts: list.filter((a) => a.is_active).map((a) => ({ id: a.id, name: a.name, type: a.type, is_default: a.is_default, received: a.id === 1 ? 36500 : 18900, orders: a.id === 1 ? 38 : 14 })) }; },
+        async summary() { return { accounts: list.filter((a) => a.is_active).map((a) => ({ id: a.id, name: a.name, type: a.type, is_default: a.is_default, received: a.id === 1 ? 36500 : 18900, orders: a.id === 1 ? 38 : 14 })), petty: { topups: 1000, spent: 650, spentFromPetty: 650, spentFromBox: 0, returned: 0, topCategories: ['Tea & Snacks'], balance: 2350, balanceNow: 2350 }, boxCash: 5000, boxOpeningReady: true, today: new Date().toISOString().slice(0, 10) }; },
         async create({ name, type }) {
           const n = String(name || '').trim();
           if (!n) throw new Error('Account name is required.');
@@ -1250,7 +1250,7 @@ function createMock() {
             categories: cats,
             activeCategory: active,
             series: { unit: f === t2 ? 'hour' : 'day', points },
-            cashBox: { isSingleDay: f === t2, opening: d.opening, openingSet: d.openingSet, suggestedOpening: 5000, suggestedEstimated: false, suggestedFrom: null, changedAfterCount: false, expected: d.expected, counted: d.counted, difference: d.difference, unclosedDays: d.counted == null ? 1 : 0, cashSales: d.cashSales, toPetty: d.toPetty, fromPetty: d.fromPetty, directSpend: d.directSpend, reason: d.reason, note: d.note, pendingDays: ['2026-12-02'] },
+            cashBox: { previous: { date: '2026-12-03', counted: 5200, expected: 5250, difference: -50, reason: 'Wrong change' }, openingGap: null, expectedOpening: 5000, carriedAdjust: 0, isSingleDay: f === t2, opening: d.opening, openingSet: d.openingSet, suggestedOpening: 5000, suggestedEstimated: false, suggestedFrom: null, changedAfterCount: false, expected: d.expected, counted: d.counted, difference: d.difference, unclosedDays: d.counted == null ? 1 : 0, cashSales: d.cashSales, toPetty: d.toPetty, fromPetty: d.fromPetty, directSpend: d.directSpend, reason: d.reason, note: d.note, pendingDays: ['2026-12-02'] },
             petty: pettySummary(),
           };
         },
